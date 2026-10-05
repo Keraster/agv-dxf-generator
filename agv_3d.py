@@ -1,0 +1,172 @@
+"""Closed, oriented meshes and portable two-part 3MF/STL export in millimetres."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import struct
+import zipfile
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from shapely import constrained_delaunay_triangles
+
+from agv_core import LabelSettings, UserError, layer_geometry, polygons
+
+CLEARANCE = 0.005
+CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+PRINT_INSTRUCTIONS = """На каждый TAG: DXF, STEP, двухкомпонентный 3MF и два STL.
+
+STEP содержит CAD-сборку BLACK_BASE и WHITE_PATTERN с объёмными телами,
+именами и цветами. Контуры совпадают с объёмными файлами для печати.
+Белая часть включает отдельные островки, опирающиеся на чёрную основу.
+
+Предпочтительно откройте 3MF как модель: один объект с двумя частями.
+BLACK_BASE — цельная чёрная основа; WHITE_PATTERN — белый верхний рисунок.
+Назначьте этим частям чёрный и белый материал в слайсере. Цвета 3MF служат
+подсказкой; назначение экструдера зависит от слайсера и принтера.
+
+STL не содержит цветов и единиц. Импортируйте BLACK.stl и WHITE.stl вместе,
+в миллиметрах, как части одного объекта, сохраняя исходное взаимное положение.
+Не размещайте белую часть отдельно на столе и не раскладывайте её островки.
+Белый рисунок опирается на цельную чёрную основу.
+
+По умолчанию: 87 × 87 мм, R6; чёрный слой 0–0,9 мм, белый 0,9–1,2 мм.
+Точные параметры конкретной партии указаны в manifest.json.
+Для одного экструдера возможна смена пластика после чёрной основы:
+граница слоёв печати должна совпадать с заданной толщиной основы.
+
+В 3D вырезы расширены на 0,005 мм, чтобы диагональные ячейки не образовывали
+рёбер с нулевой толщиной. DXF сохраняет исходные размеры ячеек.
+Скругления и буквы представлены мелкими отрезками / треугольниками.
+Печатайте в масштабе 100%. Перед партией проверьте одну метку датчиком AGV.
+"""
+
+
+@dataclass(frozen=True)
+class Mesh:
+    vertices: np.ndarray
+    faces: np.ndarray
+
+    @property
+    def volume(self):
+        t = self.vertices[self.faces]
+        return float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6)
+
+    def validate(self):
+        if not len(self.faces) or not np.isfinite(self.vertices).all():
+            raise UserError("Не удалось построить объёмную геометрию.")
+        edges = self.faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+        _, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+        directed = np.unique(edges, axis=0)
+        if not np.all(counts == 2) or len(directed) != len(edges) or self.volume <= 0:
+            raise UserError("Объёмная модель не замкнута. Проверьте геометрию метки.")
+        triangles = self.vertices[self.faces]
+        areas = np.linalg.norm(np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0]), axis=1)
+        if np.any(areas < 1e-12):
+            raise UserError("В объёмной модели обнаружена вырожденная грань.")
+
+
+def extrude(shape, bottom: float, height: float) -> Mesh:
+    """Use constrained triangles, with side walls derived from their open edges."""
+    vertices, faces, indices = [], [], {}
+    for polygon in polygons(shape):
+        for triangle in constrained_delaunay_triangles(polygon).geoms:
+            points = list(triangle.exterior.coords)[:3]
+            (x0, y0), (x1, y1), (x2, y2) = points
+            if (x1-x0)*(y2-y0)-(y1-y0)*(x2-x0) < 0:
+                points.reverse()
+            face = []
+            for point in points:
+                if point not in indices:
+                    indices[point] = len(vertices)
+                    vertices.append(point)
+                face.append(indices[point])
+            faces.append(face)
+    if not faces:
+        raise UserError("Пустой слой для 3D-печати.")
+    planar = np.asarray(vertices, dtype=np.float64)
+    top = np.asarray(faces, dtype=np.int64)
+    n = len(planar)
+    edges = top[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+    _, first, counts = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
+    boundary = edges[first[counts == 1]]
+    a, b = boundary.T
+    side1 = np.column_stack((a, b, b+n))
+    side2 = np.column_stack((a, b+n, a+n))
+    xyz = np.vstack((np.column_stack((planar, np.full(n, bottom))),
+                     np.column_stack((planar, np.full(n, bottom+height)))))
+    mesh = Mesh(xyz, np.vstack((top[:, ::-1], top+n, side1, side2)))
+    mesh.validate()
+    if not np.isclose(mesh.volume, shape.area*height, rtol=1e-8, atol=1e-7):
+        raise UserError("Объём слоя не соответствует его плоской геометрии.")
+    return mesh
+
+
+def print_shapes(tag: int, settings: LabelSettings):
+    base, white = layer_geometry(tag, settings)
+    # Expand the cutouts by 5 microns to remove zero-width corner contacts.
+    # This keeps the exterior of the white plate on the original outline.
+    white = base.difference(base.difference(white).buffer(CLEARANCE, join_style="mitre"))
+    return base, white
+
+
+def create_meshes(tag: int, settings: LabelSettings):
+    base, white = print_shapes(tag, settings)
+    return (extrude(base, 0, settings.base_thickness),
+            extrude(white, settings.base_thickness, settings.white_thickness))
+
+
+def write_stl(path: Path, mesh: Mesh, name: str):
+    triangles = mesh.vertices[mesh.faces]
+    normals = np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0])
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    data = np.zeros(len(triangles), dtype=[("normal", "<f4", (3,)), ("vertices", "<f4", (3, 3)), ("attr", "<u2")])
+    data["normal"], data["vertices"] = normals, triangles
+    with path.open("wb") as file:
+        file.write(("AGV | millimetres | " + name).encode("ascii")[:80].ljust(80, b"\0"))
+        file.write(struct.pack("<I", len(triangles)))
+        file.write(data.tobytes())
+
+
+def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, Mesh]):
+    model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
+    ET.SubElement(model, "metadata", name="Title").text = f"TAG {tag:08d}"
+    ET.SubElement(model, "metadata", name="Application").text = "AGV DXF Generator"
+    resources = ET.SubElement(model, "resources")
+    materials = ET.SubElement(resources, "basematerials", id="1")
+    ET.SubElement(materials, "base", name="Black", displaycolor="#000000FF")
+    ET.SubElement(materials, "base", name="White", displaycolor="#FFFFFFFF")
+    for index, (name, mesh) in enumerate(zip(("BLACK_BASE", "WHITE_PATTERN"), meshes)):
+        obj = ET.SubElement(resources, "object", id=str(index+2), type="model", name=name, pid="1", pindex=str(index))
+        element = ET.SubElement(obj, "mesh")
+        vertices = ET.SubElement(element, "vertices")
+        for x, y, z in mesh.vertices:
+            ET.SubElement(vertices, "vertex", x=f"{x:.9f}", y=f"{y:.9f}", z=f"{z:.9f}")
+        triangles = ET.SubElement(element, "triangles")
+        for a, b, c in mesh.faces:
+            ET.SubElement(triangles, "triangle", v1=str(a), v2=str(b), v3=str(c))
+    assembly = ET.SubElement(resources, "object", id="4", type="model", name=f"TAG_{tag:08d}")
+    components = ET.SubElement(assembly, "components")
+    for oid in ("2", "3"):
+        ET.SubElement(components, "component", objectid=oid)
+    ET.SubElement(ET.SubElement(model, "build"), "item", objectid="4")
+    content_types = b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'
+    relationships = b'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", relationships)
+        archive.writestr("3D/3dmodel.model", ET.tostring(model, encoding="utf-8", xml_declaration=True))
+
+
+def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped: bool = False):
+    def target(kind, name):
+        directory = folder / kind if grouped else folder
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / name
+    meshes = create_meshes(tag, settings)
+    stem = f"TAG_{tag:08d}"
+    write_stl(target("STL", stem+"_BLACK.stl"), meshes[0], "BLACK_BASE")
+    write_stl(target("STL", stem+"_WHITE.stl"), meshes[1], "WHITE_PATTERN")
+    write_3mf(target("3MF", stem+".3mf"), tag, meshes)
+    from agv_step import export_step_file
+    export_step_file(target("STEP", stem+".step"), tag, settings)

@@ -1,0 +1,13 @@
+PySide6==6.11.1
+ezdxf==1.4.4
+zxing-cpp==3.1.1
+numpy==2.4.6
+shapely==2.1.2
+cadquery-ocp-novtk==8.0.1.0.0
+# Only needed for the independent DXF round-trip tests:
+Pillow>=10.0
+# Only needed for independent STL/3MF read-back tests (not bundled in the app):
+trimesh==5.1.0
+lxml>=5.0
+# Only needed to build the Windows executable:
+pyinstaller==6.21.0
