@@ -5,18 +5,23 @@ import json
 import os
 import sys
 import traceback
+import logging
+from logging.handlers import RotatingFileHandler
 from dataclasses import asdict
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, QUrl, QPointF, QRectF
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPainterPath, QPalette, QPen, QPolygonF
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, QUrl, QPointF, QRectF, QStandardPaths, QLockFile
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QFont, QFontDatabase, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+    QMainWindow, QMessageBox, QPlainTextEdit, QTabWidget, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
+
+from app_state import SettingsStore, backup_registry
+from product_ui import help_dialog, history_dialog
 
 from agv_core import (
     VERSION, MAX_TAG, LabelSettings, MapInfo, Plan, UserError, allocate,
@@ -30,6 +35,8 @@ def app_folder() -> Path:
 
 
 def configure_fonts(app):
+    asset_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    app.setWindowIcon(QIcon(str(asset_root/"assets/app.ico")))
     # Keep native controls legible when Windows itself uses a dark theme.
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     palette = QPalette()
@@ -58,7 +65,7 @@ class Preview(QWidget):
         self.tag = None
         self.layer_mode = 0
         self.settings = LabelSettings()
-        self.setMinimumSize(270, 270)
+        self.setMinimumSize(100, 40)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setAccessibleName("Предпросмотр метки Data Matrix 4 на 4")
 
@@ -125,6 +132,8 @@ class ExportWorker(QThread):
         try:
             self.succeeded.emit(export_batch(self.folder,self.plan,self.settings,self.info,report))
         except Exception as e:
+            if not isinstance(e, UserError):
+                logging.exception('Export failed')
             self.failed.emit(str(e))
 
 
@@ -163,13 +172,17 @@ QToolTip { color: #17263c; background: white; border: 1px solid #c8d3e2; padding
 
 
 def wrapped(text, name="muted"):
-    label = QLabel(text); label.setWordWrap(True); label.setObjectName(name)
+    label = QLabel(text); label.setTextFormat(Qt.PlainText); label.setWordWrap(True); label.setObjectName(name)
     return label
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, map_path=None):
+    def __init__(self, map_path=None, store=None):
         super().__init__()
+        self.store = store
+        self.saved_state = store.load() if store else {}
+        self.restoring = True
+        self.map_path = map_path or self.saved_state.get("map", "")
         self.info: MapInfo | None = None
         self.import_error = False
         self.plan: Plan | None = None
@@ -179,7 +192,7 @@ class MainWindow(QMainWindow):
         self.test_mode = False
         self.manual_folder = None
         self.manual_drafts = {}
-        self.setWindowTitle(f"AGV DXF Generator {VERSION}")
+        self.setWindowTitle(f"AGV Метки · {VERSION}")
         self.setMinimumSize(910, 650)
         self.resize(1150,820)
         self.setStyleSheet(STYLE)
@@ -189,17 +202,22 @@ class MainWindow(QMainWindow):
         root = QWidget(); self.setCentralWidget(root)
         outer = QVBoxLayout(root); outer.setContentsMargins(22,18,22,18); outer.setSpacing(14)
         header = QVBoxLayout(); header.setSpacing(3)
-        brand = QLabel("AGV  /  DXF"); brand.setObjectName("brand"); header.addWidget(brand)
-        title = QLabel("Генератор меток для AGV"); title.setObjectName("title"); header.addWidget(title)
-        subtitle = QLabel("Свободные номера TAG → DXF и 3D-файлы · форма по образцу KOMPAS")
+        brand = QLabel(f"AGV МЕТКИ  /  {VERSION}"); brand.setObjectName("brand"); header.addWidget(brand)
+        title = QLabel("Метки для вашего AGV"); title.setObjectName("title"); header.addWidget(title)
+        subtitle = QLabel("Учёт номеров, чертежи и файлы для печати — в одном месте")
         subtitle.setObjectName("subtitle"); subtitle.setWordWrap(True); header.addWidget(subtitle)
-        outer.addLayout(header)
+        header_row = QHBoxLayout(); header_row.addLayout(header, 1)
+        history_button = QPushButton("История партий"); history_button.clicked.connect(self.show_history); header_row.addWidget(history_button)
+        help_button = QPushButton("Справка"); help_button.clicked.connect(self.show_help); header_row.addWidget(help_button)
+        outer.addLayout(header_row)
         main = QHBoxLayout(); main.setSpacing(16); outer.addLayout(main,1)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumWidth(320); scroll.setMaximumWidth(365)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True)
+        self.tabs = QTabWidget(); self.tabs.setMinimumWidth(340); self.tabs.setMaximumWidth(390)
+        self.tabs.addTab(scroll, "Задание")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         sidebar = QWidget(); sidebar.setObjectName("sidebar")
         side = QVBoxLayout(sidebar); side.setContentsMargins(0,0,4,0); side.setSpacing(12)
-        scroll.setWidget(sidebar); main.addWidget(scroll)
+        scroll.setWidget(sidebar); main.addWidget(self.tabs)
         self.control_widgets = []
 
         group = QGroupBox("1. Карта"); form = QVBoxLayout(group); form.setSpacing(9)
@@ -222,7 +240,7 @@ class MainWindow(QMainWindow):
         form.addRow(wrapped("Номера, занятые на карте и уже созданные в выбранной папке, пропускаются."))
         side.addWidget(group); self.control_widgets.append(group)
 
-        group = QGroupBox("Дополнительно: геометрия, мм"); form = QFormLayout(group); form.setVerticalSpacing(8)
+        group = QGroupBox("Размеры и слои, мм"); form = QFormLayout(group); form.setVerticalSpacing(8)
         self.size = QDoubleSpinBox(); self.size.setRange(20,1000); self.size.setValue(87); self.size.setDecimals(2)
         self.code_size = QDoubleSpinBox(); self.code_size.setRange(3,200); self.code_size.setValue(15); self.code_size.setDecimals(2)
         self.pitch = QDoubleSpinBox(); self.pitch.setRange(4,250); self.pitch.setValue(20); self.pitch.setDecimals(2)
@@ -262,12 +280,25 @@ class MainWindow(QMainWindow):
         self.export_3d.setChecked(True)
         self.export_3d.setToolTip("На каждую метку: DXF, CAD-сборка STEP, сборка 3MF и отдельные STL чёрного / белого слоя. Если выключено — только DXF.")
         form.addWidget(self.export_3d)
-        self.output = QLineEdit(str(app_folder()/"DXF")); self.output.setAccessibleName("Папка сохранения DXF")
+        default_output = Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))/"AGV Метки"/"Результаты"
+        self.output = QLineEdit(self.saved_state.get("output", str(default_output))); self.output.setAccessibleName("Папка сохранения DXF")
         form.addWidget(self.output)
         button=QPushButton("Выбрать папку…"); button.clicked.connect(self.browse_output); form.addWidget(button)
         form.addWidget(wrapped("Партия → папки DXF, STEP, 3MF и STL. Используйте ту же папку результатов для сохранения учёта номеров."))
         side.addWidget(group); self.control_widgets.append(group)
-        side.addWidget(geometry_group)
+        geometry_scroll = QScrollArea(); geometry_scroll.setWidgetResizable(True)
+        geometry_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        geometry_page = QWidget(); geometry_layout = QVBoxLayout(geometry_page)
+        geometry_layout.setContentsMargins(0, 0, 4, 0)
+        presets = QGroupBox("Готовые настройки"); presets_layout = QVBoxLayout(presets)
+        preset_two = QPushButton("Два слоя · 1,2 мм"); preset_two.clicked.connect(lambda: self.apply_preset(False))
+        preset_three = QPushButton("Ровная поверхность · 3 части"); preset_three.clicked.connect(lambda: self.apply_preset(True))
+        presets_layout.addWidget(preset_two); presets_layout.addWidget(preset_three)
+        geometry_layout.addWidget(presets); self.control_widgets.append(presets)
+        geometry_layout.addWidget(geometry_group)
+        geometry_layout.addWidget(wrapped("Основа 0,9 мм + рисунок 0,3 мм. Заполнение занимает пустоты рядом с рисунком и не увеличивает общую высоту."))
+        geometry_layout.addStretch(1); geometry_scroll.setWidget(geometry_page)
+        self.tabs.addTab(geometry_scroll, "Метка")
         side.addStretch(1)
 
         right = QVBoxLayout(); right.setSpacing(12); main.addLayout(right,1)
@@ -281,7 +312,7 @@ class MainWindow(QMainWindow):
         content=QFrame(); content.setObjectName("panel"); content_layout=QVBoxLayout(content); content_layout.setContentsMargins(16,14,16,14)
         self.preview_title=QLabel("Предпросмотр"); self.preview_title.setObjectName("previewTitle"); content_layout.addWidget(self.preview_title)
         split=QSplitter(Qt.Horizontal); content_layout.addWidget(split,1)
-        table_wrap=QWidget(); table_layout=QVBoxLayout(table_wrap); table_layout.setContentsMargins(0,8,8,0)
+        table_wrap=QWidget(); table_wrap.setMinimumWidth(160); table_layout=QVBoxLayout(table_wrap); table_layout.setContentsMargins(0,8,8,0)
         self.table=QTableWidget(0,2); self.table.setHorizontalHeaderLabels(["TAG","ВЫБОР"])
         self.table.setSelectionBehavior(QTableWidget.SelectRows); self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers); self.table.verticalHeader().hide()
@@ -298,7 +329,7 @@ class MainWindow(QMainWindow):
         self.layer_view.currentIndexChanged.connect(self.preview.set_layer_mode)
         view_layout.addWidget(self.layer_view)
         view_layout.addWidget(self.preview,1)
-        self.dimensions=wrapped("87 × 87 мм · R6 · толщина 1,2 мм"); self.dimensions.setAlignment(Qt.AlignCenter); view_layout.addWidget(self.dimensions)
+        self.dimensions=wrapped("87 × 87 мм · R6 · толщина 1,2 мм"); self.dimensions.setAlignment(Qt.AlignCenter); self.dimensions.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed); view_layout.addWidget(self.dimensions)
         split.addWidget(view); split.setSizes([170,420]); split.setCollapsible(0,False); split.setCollapsible(1,False)
         right.addWidget(content,1)
         self.message = wrapped("", "message"); right.addWidget(self.message)
@@ -311,17 +342,128 @@ class MainWindow(QMainWindow):
         self.open_folder_button=QPushButton("Открыть результат"); self.open_folder_button.setEnabled(False)
         self.open_folder_button.clicked.connect(self.open_result); actions.addWidget(self.open_folder_button)
         right.addLayout(actions)
-        self.statusBar().showMessage("DXF · STEP · 3MF · STL · чёрная подложка / белый рисунок · миллиметры")
+        self.statusBar().showMessage(f"AGV Метки {VERSION} · Локальная работа · Миллиметры")
+        file_menu = self.menuBar().addMenu("Файл")
+        file_menu.addAction("Открыть карту…", self.browse_map).setShortcut('Ctrl+O')
+        file_menu.addAction("Подключить прежнюю папку результатов…", self.browse_output)
+        file_menu.addAction("Открыть папку результатов", self.open_output)
+        file_menu.addAction("Резервная копия учёта…", self.backup_accounting)
+        file_menu.addSeparator(); file_menu.addAction("Выход", self.close)
+        help_menu = self.menuBar().addMenu("Помощь")
+        help_menu.addAction("Инструкция", self.show_help).setShortcut('F1')
+        help_menu.addAction("О программе", self.show_about)
         for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness):
             control.valueChanged.connect(self.schedule_refresh)
         for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d):
             control.toggled.connect(self.schedule_refresh)
         self.output.textChanged.connect(self.schedule_refresh)
         self.manual.textChanged.connect(self.manual_changed)
-        if map_path:
-            self.load_map(map_path)
+        self.restore_state()
+        self.restoring = False
+        if self.map_path:
+            self.load_map(self.map_path)
         else:
             self.refresh()
+
+    def restore_state(self):
+        data = self.saved_state
+        geometry = data.get('geometry', {})
+        numbers = {'size': self.size, 'code_size': self.code_size, 'pitch': self.pitch,
+                   'corner_radius': self.radius, 'base_thickness': self.base_thickness,
+                   'white_thickness': self.white_thickness}
+        for name, control in numbers.items():
+            value = geometry.get(name)
+            if type(value) in (int, float) and control.minimum() <= value <= control.maximum():
+                control.setValue(value)
+        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d'):
+            if type(geometry.get(name)) is bool:
+                getattr(self, name).setChecked(geometry[name])
+        for name in ('count', 'start'):
+            value = data.get(name)
+            control = getattr(self, name)
+            if type(value) is int and control.minimum() <= value <= control.maximum():
+                control.setValue(value)
+        if type(data.get('continue_numbers')) is bool:
+            self.continue_numbers.setChecked(data['continue_numbers'])
+        self.manual_drafts = {k: v for k, v in data.get('manual_drafts', {}).items()
+                              if isinstance(k, str) and isinstance(v, str)}
+        if not isinstance(self.map_path, str):
+            self.map_path = ''
+
+    def save_state(self):
+        if not self.store or self.restoring or not self.output.text().strip():
+            return
+        if self.workspace_missing():
+            return
+        try:
+            self.store.save({'output': str(Path(self.output.text().strip()).resolve()), 'map': self.map_path,
+                             'workspace_initialized': (Path(self.output.text().strip())/'AGV_DXF_registry.json').is_file(),
+                             'geometry': asdict(self.settings()), 'count': self.count.value(),
+                             'start': self.start.value(), 'continue_numbers': self.continue_numbers.isChecked(),
+                             'manual_drafts': self.manual_drafts,
+                             'last_result': self.saved_state.get('last_result', '')})
+        except OSError:
+            self.statusBar().showMessage('Не удалось сохранить настройки. Проверьте доступ к папке профиля Windows.')
+
+    def workspace_missing(self):
+        folder = self.output.text().strip()
+        return (self.saved_state.get('workspace_initialized') is True
+                and folder == self.saved_state.get('output') and not Path(folder).is_dir())
+
+    def apply_preset(self, filled):
+        defaults = LabelSettings(fill_voids=filled)
+        for name, control in (('size', self.size), ('code_size', self.code_size), ('pitch', self.pitch),
+                              ('corner_radius', self.radius), ('base_thickness', self.base_thickness),
+                              ('white_thickness', self.white_thickness)):
+            control.setValue(getattr(defaults, name))
+        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids'):
+            getattr(self, name).setChecked(getattr(defaults, name))
+        self.refresh()
+
+    def show_help(self):
+        help_dialog(self).exec()
+
+    def show_history(self):
+        try:
+            history_dialog(self, self.output.text().strip()).exec()
+        except (UserError, OSError) as exc:
+            self.show_message(str(exc), True)
+
+    def show_about(self):
+        QMessageBox.information(self, 'О программе',
+            f'AGV Метки {VERSION}\n\n'
+            'Учёт TAG и подготовка DXF / STEP / 3MF / STL.\n'
+            'Работает локально, без регистрации и интернета.\n\n'
+            'Настройки: %APPDATA%/AGV-Metki\n'
+            'Исходники: github.com/Keraster/agv-dxf-generator\n'
+            'Лицензии зависимостей: папка licenses рядом с программой.')
+
+    def first_run(self):
+        box = QMessageBox(self)
+        box.setWindowTitle('Добро пожаловать в AGV Метки')
+        box.setText('Продолжаете работу из прежней версии? Подключите папку с учётом, чтобы не выпускать повторные номера.')
+        existing = box.addButton('Подключить прежнюю папку', QMessageBox.ActionRole)
+        box.addButton('Начать новый учёт', QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() == existing:
+            self.browse_output()
+
+    def open_output(self):
+        folder = Path(self.output.text().strip())
+        if folder.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
+        else:
+            self.show_message('Папка результатов будет создана при первом экспорте.')
+
+    def backup_accounting(self):
+        filename, _ = QFileDialog.getSaveFileName(self, 'Резервная копия учёта',
+                                                 'AGV-учёт-backup.json', 'JSON (*.json)')
+        if filename:
+            try:
+                backup_registry(self.output.text().strip(), filename)
+                self.show_message('Резервная копия учёта сохранена.')
+            except (UserError, OSError) as exc:
+                self.show_message(str(exc), True)
 
     def schedule_refresh(self,*args):
         self.generate_button.setEnabled(False)
@@ -345,10 +487,14 @@ class MainWindow(QMainWindow):
 
     def persist_manual(self, show_status=True):
         try:
+            if self.store and self.store.blocked:
+                raise UserError(self.store.warning)
+            if self.workspace_missing():
+                raise UserError('Прежняя папка результатов недоступна. Подключите диск или выберите её новое расположение. Учёт не сброшен.')
             folder = self.sync_manual_folder()
             tags = parse_manual_tags(self.manual.toPlainText())
             save_manual_tags(folder, tags)
-            self.manual_drafts[folder] = self.manual.toPlainText()
+            self.manual_drafts.pop(folder, None)
             self.refresh()
             if show_status:
                 self.show_message(f"Список существующих меток сохранён: {len(tags)}. Папка: {folder}")
@@ -369,6 +515,10 @@ class MainWindow(QMainWindow):
         self.table.blockSignals(True); self.table.setRowCount(0)
         self.generate_button.setEnabled(False)
         try:
+            if self.store and self.store.blocked:
+                raise UserError(self.store.warning)
+            if self.workspace_missing():
+                raise UserError('Прежняя папка результатов недоступна. Подключите диск или выберите её новое расположение. Учёт не сброшен.')
             folder = self.sync_manual_folder()
             manual = parse_manual_tags(self.manual.toPlainText())
             saved_manual = set(read_registry(Path(folder))["manual_tags"])
@@ -410,6 +560,7 @@ class MainWindow(QMainWindow):
             self.show_message(str(e),error=True)
         finally:
             self.table.blockSignals(False)
+            self.save_state()
 
     def show_message(self,text,error=False):
         self.message.setText(text)
@@ -424,10 +575,12 @@ class MainWindow(QMainWindow):
             self.dimensions.setText(f"{settings.size:g} × {settings.size:g} мм · R{settings.corner_radius:g} · код {settings.code_size:g} мм\nЧёрный {settings.base_thickness:g} + белый {settings.white_thickness:g} = {settings.base_thickness+settings.white_thickness:g} мм")
 
     def browse_map(self):
+        if self.worker and self.worker.isRunning(): return
         filename,_=QFileDialog.getOpenFileName(self,"Открыть карту AGV","","Карты AGV (*.jtd *.xml);;Все файлы (*)")
         if filename: self.load_map(filename)
 
     def load_map(self,filename):
+        self.map_path = str(Path(filename).resolve())
         try:
             info=read_map(filename)
         except Exception as e:
@@ -437,6 +590,7 @@ class MainWindow(QMainWindow):
             self.map_label.setText("Карта не загружена: " + str(e)); self.show_message(str(e),True)
             self.clear_map_button.show()
             self.import_error=True
+            self.save_state()
             return
         self.import_error=False; self.info=info
         self.map_label.setText(f"{Path(filename).name}\n{info.node_count} узлов · TAG {min(info.tags)}–{info.maximum}")
@@ -444,21 +598,30 @@ class MainWindow(QMainWindow):
         self.clear_map_button.show(); self.refresh()
 
     def clear_map(self):
+        self.map_path = ""
         self.info=None; self.import_error=False
         self.map_label.setText("Карта не загружена. Номера будут выданы последовательно.")
         self.clear_map_button.hide(); self.refresh()
 
     def browse_output(self):
+        if self.worker and self.worker.isRunning(): return
         folder=QFileDialog.getExistingDirectory(self,"Папка для партий DXF",self.output.text())
-        if folder: self.output.setText(folder)
+        if folder:
+            try:
+                if self.store: self.store.recover()
+                self.output.setText(folder); self.refresh()
+            except OSError as exc:
+                self.show_message(f"Не удалось восстановить настройки: {exc}", True)
 
     def start_export(self):
+        if self.worker and self.worker.isRunning(): return
         if getattr(self,"import_error",False):
             self.show_message("Исправьте загрузку карты или выберите «Без карты».",True); return
         self.refresh()
         if not self.plan: return
         if not self.persist_manual(show_status=False) or not self.plan: return
         self.last_export_error=None
+        self.last_result=None; self.open_folder_button.setEnabled(False)
         self.worker=ExportWorker(self.output.text().strip(),self.plan,self.settings(),self.info)
         self.worker.progress.connect(self.export_progress)
         self.worker.succeeded.connect(self.export_success)
@@ -477,6 +640,8 @@ class MainWindow(QMainWindow):
 
     def export_success(self,result):
         self.last_result=result
+        self.saved_state["last_result"] = result.folder
+        self.save_state()
         self.open_folder_button.setEnabled(True)
 
     def export_failure(self,message):
@@ -510,6 +675,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             event.ignore(); self.show_message("Дождитесь экспорта или нажмите «Отмена».")
         else:
+            self.save_state()
             event.accept()
 
 
@@ -544,11 +710,33 @@ def main():
     app=QApplication(sys.argv[:1]); app.setApplicationName("AGV DXF Generator")
     configure_fonts(app)
     app.setStyle("Fusion")
-    window=MainWindow(args.map)
-    window.fill_voids.setChecked(args.fill_voids)
+    store = SettingsStore()
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    log_handler = RotatingFileHandler(store.path.parent/'application.log', maxBytes=1_000_000,
+                                     backupCount=2, encoding='utf-8')
+    logging.basicConfig(handlers=[log_handler], level=logging.WARNING,
+                        format='%(asctime)s %(levelname)s %(message)s')
+    def unhandled(exc_type, exc_value, exc_traceback):
+        logging.error('Unhandled UI error', exc_info=(exc_type, exc_value, exc_traceback))
+        QMessageBox.critical(None, 'AGV Метки',
+            'Произошла ошибка. Подробности сохранены в %APPDATA%/AGV-Metki/application.log.\n'
+            'Перезапустите программу перед следующим экспортом.')
+    sys.excepthook = unhandled
+    instance_lock = QLockFile(str(store.path.parent/"application.lock"))
+    instance_lock.setStaleLockTime(0)
+    if not instance_lock.tryLock(0):
+        if instance_lock.error() == QLockFile.LockFailedError:
+            QMessageBox.information(None, "AGV Метки", "Программа уже запущена. Переключитесь на открытое окно.")
+        else:
+            QMessageBox.critical(None, "AGV Метки", "Не удалось открыть папку настроек. Проверьте доступ к %APPDATA%/AGV-Metki.")
+        return 0
+    window=MainWindow(args.map, store=store)
+    if args.fill_voids: window.fill_voids.setChecked(True)
     screen=app.primaryScreen().availableGeometry()
     window.resize(min(1150,screen.width()-40),min(820,screen.height()-60))
     window.show()
+    if not window.saved_state and not store.blocked:
+        QTimer.singleShot(0, window.first_run)
     return app.exec()
 
 

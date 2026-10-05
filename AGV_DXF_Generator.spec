@@ -16,6 +16,7 @@ import PySide6
 from PyInstaller.utils.hooks import collect_all, collect_delvewheel_libs_directory
 
 datas, binaries, hiddenimports = collect_all('zxingcpp')
+datas += [(str(Path(SPECPATH)/'assets/app.ico'), 'assets')]
 # OCP's native extension uses the hashed OCCT DLLs in its wheel's sibling folder.
 datas, binaries = collect_delvewheel_libs_directory(
     'OCP', libdir_name='cadquery_ocp_novtk.libs', datas=datas, binaries=binaries)
@@ -52,7 +53,8 @@ a.binaries = fixed
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
-    name='AGV_DXF_Generator', debug=False, bootloader_ignore_signals=False,
+    name='AGV_DXF_Generator', icon=str(Path(SPECPATH)/'assets/app.ico'),
+    version=str(Path(SPECPATH)/'windows-version.txt'), debug=False, bootloader_ignore_signals=False,
     strip=False, upx=False, runtime_tmpdir=None,
     console=os.environ.get('AGV_BUILD_CONSOLE') == '1',
     disable_windowed_traceback=False,
