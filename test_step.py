@@ -82,10 +82,12 @@ def check_step(path, tag, settings):
     root=roots.Value(1)
     assert label_name(root)==f'TAG_{tag:08d}',label_name(root)
     components=TDF_LabelSequence();tool.GetComponents_s(root,components)
-    assert components.Length()==2,components.Length()
+    assert components.Length()==(3 if settings.fill_voids else 2),components.Length()
     expected=dict(zip(('BLACK_BASE','WHITE_PATTERN'),print_shapes(tag,settings)))
+    if settings.fill_voids:
+        expected['BLACK_FILL']=expected['BLACK_BASE'].difference(expected['WHITE_PATTERN'])
     parts=[]
-    for i in range(1,3):
+    for i in range(1,components.Length()+1):
         component=components.Value(i);label=TDF_Label()
         assert tool.GetReferredShape_s(component,label)
         name=label_name(label);assert name in expected,name
@@ -106,7 +108,7 @@ def check_step(path, tag, settings):
         delta=projection.symmetric_difference(expected[name]).area
         assert delta<1e-5,delta
         color=Quantity_Color()
-        expected_rgb=[0,0,0] if name=='BLACK_BASE' else [1,1,1]
+        expected_rgb=[1,1,1] if name=='WHITE_PATTERN' else [0,0,0]
         direct=(color_tool.GetColor_s(label,XCAFDoc_ColorGen,color) or color_tool.GetColor_s(label,XCAFDoc_ColorSurf,color))
         if direct:
             rgb=[color.Red(),color.Green(),color.Blue()]
@@ -122,7 +124,7 @@ def check_step(path, tag, settings):
                 assert np.allclose(rgb,expected_rgb)
         parts.append({'name':name,'solids':len(solids),'valid':True,'volume_mm3':volume.Mass(),
                       'rgb':rgb,'projection_difference_mm2':delta})
-    return {'tag':tag,'assembly_components':2,'parts':parts}
+    return {'tag':tag,'assembly_components':components.Length(),'parts':parts}
 
 
 class StepTests(unittest.TestCase):

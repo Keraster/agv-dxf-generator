@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -67,6 +67,7 @@ class LabelSettings:
     base_thickness: float = 0.9
     white_thickness: float = 0.3
     export_3d: bool = True
+    fill_voids: bool = False
 
     def validate(self):
         for v in (self.size, self.code_size, self.pitch):
@@ -189,7 +190,7 @@ def issued_tags(folder: str | Path, include_manual: bool = True) -> set[int]:
         for file in folder.rglob("TAG_*.*"):
             if any(p.startswith(".AGV_pending_") for p in file.relative_to(folder).parts):
                 continue
-            match = re.fullmatch(r"TAG_(\d{8})(?:_(?:BLACK|WHITE))?\.(?:dxf|step|stp|3mf|stl)", file.name, re.IGNORECASE)
+            match = re.fullmatch(r"TAG_(\d{8})(?:_(?:BLACK|WHITE|FILL))?\.(?:dxf|step|stp|3mf|stl)", file.name, re.IGNORECASE)
             if match:
                 tags.add(int(match.group(1)))
     return tags
@@ -423,8 +424,11 @@ def create_dxf(tag: int, settings: LabelSettings):
     doc.layers.get(BLACK_LAYER).rgb = (0, 0, 0)
     doc.layers.new(WHITE_LAYER, dxfattribs={"color": 7}).rgb = (255, 255, 255)
     msp = doc.modelspace()
-    for layer, shape, rgb in ((BLACK_LAYER, base, (0, 0, 0)),
-                              (WHITE_LAYER, white, (255, 255, 255))):
+    layers = [(BLACK_LAYER, base, (0, 0, 0)), (WHITE_LAYER, white, (255, 255, 255))]
+    if settings.fill_voids:
+        doc.layers.new("BLACK_FILL", dxfattribs={"color": 7}).rgb = (0, 0, 0)
+        layers.append(("BLACK_FILL", base.difference(white), (0, 0, 0)))
+    for layer, shape, rgb in layers:
         for polygon in polygons(shape):
             rings = [polygon.exterior, *polygon.interiors]
             # HATCH normal island detection preserves the black holes below.
@@ -519,14 +523,15 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 "map": {"filename": Path(info.path).name, "sha256": info.digest, "tag_count": len(info.tags)} if info else None,
                 "units": "mm", "settings": asdict(settings),
                 "manual_tags": manual_tags,
-                "formats": ["DXF", "STEP", "3MF", "STL_BLACK", "STL_WHITE"] if settings.export_3d else ["DXF"],
+                "formats": (["DXF", "STEP", "3MF", "STL_BLACK", "STL_WHITE"] + (["STL_FILL"] if settings.fill_voids else [])) if settings.export_3d else ["DXF"],
                 "print_geometry": {"base_z": [0, settings.base_thickness],
                                    "white_z": [settings.base_thickness, settings.base_thickness+settings.white_thickness],
+                                   "fill_z": [settings.base_thickness, settings.base_thickness+settings.white_thickness] if settings.fill_voids else None,
                                    "cutout_clearance_mm": 0.005} if settings.export_3d else None,
                 "layers": [{"name": BLACK_LAYER, "role": "black_base", "rgb": [0, 0, 0]},
-                           {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}],
+                           {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}] + ([{"name": "BLACK_FILL", "role": "black_fill", "rgb": [0, 0, 0]}] if settings.fill_voids else []),
                 "tags": [{"tag": tag, "filename": f"DXF/TAG_{tag:08d}.dxf", "payloads": payloads(tag),
-                          "print_files": [f"STEP/TAG_{tag:08d}.step", f"3MF/TAG_{tag:08d}.3mf", f"STL/TAG_{tag:08d}_BLACK.stl", f"STL/TAG_{tag:08d}_WHITE.stl"] if settings.export_3d else []} for tag in plan.tags],
+                          "print_files": ([f"STEP/TAG_{tag:08d}.step", f"3MF/TAG_{tag:08d}.3mf", f"STL/TAG_{tag:08d}_BLACK.stl", f"STL/TAG_{tag:08d}_WHITE.stl"] + ([f"STL/TAG_{tag:08d}_FILL.stl"] if settings.fill_voids else [])) if settings.export_3d else []} for tag in plan.tags],
             }
             (staging / "manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
             (staging / "Список_меток.txt").write_text("\n".join(f"{n:08d}" for n in plan.tags)+"\n", encoding="utf-8-sig")

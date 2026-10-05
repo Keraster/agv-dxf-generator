@@ -22,6 +22,11 @@ def mesh_image(scene, settings, scale=10):
         mesh = scene.geometry[name]
         for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:, :, 2], z), axis=1)]:
             draw.polygon([(20+x*scale, 20+(settings.size-y)*scale) for x, y, _ in tri], fill=color)
+    if settings.fill_voids:
+        mesh=scene.geometry["BLACK_FILL"]
+        z=settings.base_thickness+settings.white_thickness
+        for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:, :, 2], z), axis=1)]:
+            draw.polygon([(20+x*scale, 20+(settings.size-y)*scale) for x,y,_ in tri], fill="black")
     return image
 
 
@@ -31,18 +36,22 @@ def check_saved_parts(folder, tag, settings):
     mesh_folder=folder/'3MF' if (folder/'3MF').is_dir() else folder
     stl_folder=folder/'STL' if (folder/'STL').is_dir() else folder
     scene=trimesh.load_scene(mesh_folder/(stem+'.3mf'))
-    assert set(scene.geometry)=={'BLACK_BASE','WHITE_PATTERN'}
+    assert set(scene.geometry)==({'BLACK_BASE','WHITE_PATTERN','BLACK_FILL'} if settings.fill_voids else {'BLACK_BASE','WHITE_PATTERN'})
     assert np.allclose(scene.bounds, [[0,0,0],[settings.size,settings.size,settings.base_thickness+settings.white_thickness]])
     shapes=print_shapes(tag,settings)
+    parts=[('BLACK_BASE','BLACK'),('WHITE_PATTERN','WHITE')]
+    if settings.fill_voids:
+        shapes += (shapes[0].difference(shapes[1]),)
+        parts.append(('BLACK_FILL','FILL'))
     reports=[]
-    for index,(name,suffix) in enumerate((('BLACK_BASE','BLACK'),('WHITE_PATTERN','WHITE'))):
+    for index,(name,suffix) in enumerate(parts):
         solid=scene.geometry[name]
         stl=trimesh.load_mesh(stl_folder/(stem+'_'+suffix+'.stl'))
         for mesh in (solid,stl):
             assert mesh.is_watertight and mesh.is_winding_consistent and mesh.is_volume
             assert np.all(mesh.area_faces>0)
         assert np.allclose(solid.bounds,stl.bounds,atol=1e-5)
-        thickness=(settings.base_thickness,settings.white_thickness)[index]
+        thickness=(settings.base_thickness,settings.white_thickness,settings.white_thickness)[index]
         assert np.isclose(solid.volume, shapes[index].area*thickness,rtol=1e-7)
         assert np.isclose(solid.volume, stl.volume,rtol=1e-5)
         reports.append({'part':name,'triangles':len(solid.faces),'volume_mm3':solid.volume,'closed':True})

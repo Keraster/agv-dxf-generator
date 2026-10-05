@@ -14,13 +14,21 @@ from agv_core import LabelSettings, UserError, layer_geometry, polygons
 
 CLEARANCE = 0.005
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-PRINT_INSTRUCTIONS = """На каждый TAG: DXF, STEP, двухкомпонентный 3MF и два STL.
+PRINT_INSTRUCTIONS = """На каждый TAG: DXF, STEP, 3MF и отдельные STL для каждой части.
+
+При включённом заполнении: BLACK_BASE, WHITE_PATTERN, BLACK_FILL.
+BLACK_FILL — чёрное заполнение вырезов на высоте белого рисунка.
+Верхняя поверхность ровная; общая толщина не увеличивается.
+STL *_FILL импортируйте вместе с BLACK и WHITE как третью часть объекта.
+Порядок частей в сборке: база, белый паттерн, заполнение.
+Порядок печати задаётся в слайсере; для заполнения нужна смена материалов
+внутри верхних слоёв, а не только однократная смена по высоте.
 
 STEP содержит CAD-сборку BLACK_BASE и WHITE_PATTERN с объёмными телами,
 именами и цветами. Контуры совпадают с объёмными файлами для печати.
 Белая часть включает отдельные островки, опирающиеся на чёрную основу.
 
-Предпочтительно откройте 3MF как модель: один объект с двумя частями.
+Предпочтительно откройте 3MF как модель: один объект с двумя или тремя частями.
 BLACK_BASE — цельная чёрная основа; WHITE_PATTERN — белый верхний рисунок.
 Назначьте этим частям чёрный и белый материал в слайсере. Цвета 3MF служат
 подсказкой; назначение экструдера зависит от слайсера и принтера.
@@ -112,8 +120,11 @@ def print_shapes(tag: int, settings: LabelSettings):
 
 def create_meshes(tag: int, settings: LabelSettings):
     base, white = print_shapes(tag, settings)
-    return (extrude(base, 0, settings.base_thickness),
-            extrude(white, settings.base_thickness, settings.white_thickness))
+    meshes = (extrude(base, 0, settings.base_thickness),
+              extrude(white, settings.base_thickness, settings.white_thickness))
+    if settings.fill_voids:
+        meshes += (extrude(base.difference(white), settings.base_thickness, settings.white_thickness),)
+    return meshes
 
 
 def write_stl(path: Path, mesh: Mesh, name: str):
@@ -128,7 +139,7 @@ def write_stl(path: Path, mesh: Mesh, name: str):
         file.write(data.tobytes())
 
 
-def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, Mesh]):
+def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...]):
     model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
     ET.SubElement(model, "metadata", name="Title").text = f"TAG {tag:08d}"
     ET.SubElement(model, "metadata", name="Application").text = "AGV DXF Generator"
@@ -136,8 +147,8 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, Mesh]):
     materials = ET.SubElement(resources, "basematerials", id="1")
     ET.SubElement(materials, "base", name="Black", displaycolor="#000000FF")
     ET.SubElement(materials, "base", name="White", displaycolor="#FFFFFFFF")
-    for index, (name, mesh) in enumerate(zip(("BLACK_BASE", "WHITE_PATTERN"), meshes)):
-        obj = ET.SubElement(resources, "object", id=str(index+2), type="model", name=name, pid="1", pindex=str(index))
+    for index, (name, mesh) in enumerate(zip(("BLACK_BASE", "WHITE_PATTERN", "BLACK_FILL"), meshes)):
+        obj = ET.SubElement(resources, "object", id=str(index+2), type="model", name=name, pid="1", pindex=str(index % 2))
         element = ET.SubElement(obj, "mesh")
         vertices = ET.SubElement(element, "vertices")
         for x, y, z in mesh.vertices:
@@ -145,11 +156,11 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, Mesh]):
         triangles = ET.SubElement(element, "triangles")
         for a, b, c in mesh.faces:
             ET.SubElement(triangles, "triangle", v1=str(a), v2=str(b), v3=str(c))
-    assembly = ET.SubElement(resources, "object", id="4", type="model", name=f"TAG_{tag:08d}")
+    assembly = ET.SubElement(resources, "object", id=str(len(meshes)+2), type="model", name=f"TAG_{tag:08d}")
     components = ET.SubElement(assembly, "components")
-    for oid in ("2", "3"):
+    for oid in map(str, range(2, len(meshes)+2)):
         ET.SubElement(components, "component", objectid=oid)
-    ET.SubElement(ET.SubElement(model, "build"), "item", objectid="4")
+    ET.SubElement(ET.SubElement(model, "build"), "item", objectid=str(len(meshes)+2))
     content_types = b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'
     relationships = b'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -167,6 +178,8 @@ def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped:
     stem = f"TAG_{tag:08d}"
     write_stl(target("STL", stem+"_BLACK.stl"), meshes[0], "BLACK_BASE")
     write_stl(target("STL", stem+"_WHITE.stl"), meshes[1], "WHITE_PATTERN")
+    if settings.fill_voids:
+        write_stl(target("STL", stem+"_FILL.stl"), meshes[2], "BLACK_FILL")
     write_3mf(target("3MF", stem+".3mf"), tag, meshes)
     from agv_step import export_step_file
     export_step_file(target("STEP", stem+".step"), tag, settings)

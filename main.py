@@ -83,10 +83,12 @@ class Preview(QWidget):
         base, white = layer_geometry(self.tag, self.settings)
         p.setRenderHint(QPainter.Antialiasing)
         layers = []
-        if self.layer_mode != 2:
+        if self.layer_mode in (0, 1):
             layers.append((base, Qt.black))
-        if self.layer_mode != 1:
+        if self.layer_mode in (0, 2):
             layers.append((white, Qt.white))
+        if self.settings.fill_voids and self.layer_mode in (0, 3):
+            layers.append((base.difference(white), Qt.black))
         for shape, color in layers:
             p.setPen(Qt.NoPen if self.settings.fill else QPen(color, 0.7))
             p.setBrush(color if self.settings.fill else Qt.NoBrush)
@@ -238,6 +240,9 @@ class MainWindow(QMainWindow):
             c.setChecked(True); checks_layout.addWidget(c,i//2,i%2)
         self.frame.setChecked(False)
         form.addRow(checks)
+        self.fill_voids = QCheckBox("Заполнить пустоты третьим слоем")
+        self.fill_voids.setToolTip("Чёрное заполнение вырезов до высоты белого рисунка. Общая толщина не меняется.")
+        form.addRow(self.fill_voids)
         geometry_group=group; self.control_widgets.append(group)
 
         group = QGroupBox("3. Уже существующие метки"); form=QVBoxLayout(group); form.setSpacing(7)
@@ -253,7 +258,7 @@ class MainWindow(QMainWindow):
         side.addWidget(group); self.control_widgets.append(group)
 
         group = QGroupBox("4. Сохранение"); form=QVBoxLayout(group); form.setSpacing(9)
-        self.export_3d = QCheckBox("DXF + STEP, 3MF и два STL")
+        self.export_3d = QCheckBox("DXF + STEP, 3MF и STL по частям")
         self.export_3d.setChecked(True)
         self.export_3d.setToolTip("На каждую метку: DXF, CAD-сборка STEP, сборка 3MF и отдельные STL чёрного / белого слоя. Если выключено — только DXF.")
         form.addWidget(self.export_3d)
@@ -288,7 +293,7 @@ class MainWindow(QMainWindow):
         view=QWidget(); view_layout=QVBoxLayout(view); view_layout.setContentsMargins(8,0,0,0)
         self.preview=Preview()
         self.layer_view=QComboBox()
-        self.layer_view.addItems(["Оба слоя вместе", "Нижний: чёрная подложка", "Верхний: белый рисунок"])
+        self.layer_view.addItems(["Все слои вместе", "Нижний: чёрная подложка", "Верхний: белый рисунок", "Заполнение: чёрный рисунок"])
         self.layer_view.setAccessibleName("Слой для предпросмотра")
         self.layer_view.currentIndexChanged.connect(self.preview.set_layer_mode)
         view_layout.addWidget(self.layer_view)
@@ -309,7 +314,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("DXF · STEP · 3MF · STL · чёрная подложка / белый рисунок · миллиметры")
         for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness):
             control.valueChanged.connect(self.schedule_refresh)
-        for control in (self.axes,self.frame,self.caption,self.fill,self.continue_numbers,self.export_3d):
+        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d):
             control.toggled.connect(self.schedule_refresh)
         self.output.textChanged.connect(self.schedule_refresh)
         self.manual.textChanged.connect(self.manual_changed)
@@ -355,7 +360,7 @@ class MainWindow(QMainWindow):
     def settings(self):
         return LabelSettings(self.size.value(),self.code_size.value(),self.pitch.value(),
                              self.axes.isChecked(),self.frame.isChecked(),self.caption.isChecked(),self.fill.isChecked(),
-                             self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked())
+                             self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked())
 
     def refresh(self):
         self.debounce.stop()
@@ -511,13 +516,14 @@ class MainWindow(QMainWindow):
 def main():
     parser=argparse.ArgumentParser(description="AGV Data Matrix DXF Generator")
     parser.add_argument("--map")
+    parser.add_argument("--fill-voids", action="store_true", help="Enable black void filling")
     parser.add_argument("--self-check",metavar="OUTPUT_FOLDER")
     args=parser.parse_args()
     if args.self_check:
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        result=export_batch(folder,plan,LabelSettings(),info)
+        result=export_batch(folder,plan,LabelSettings(fill_voids=args.fill_voids),info)
         audit=[]
         for file in Path(result.folder).rglob("*.dxf"):
             import ezdxf
@@ -525,7 +531,7 @@ def main():
             audit.append({"file":file.name,"errors":len(doc.audit().errors),"units":doc.units,
                           "layers":sorted({e.dxf.layer for e in doc.modelspace()})})
         app=QApplication(sys.argv[:1]); app.setStyle("Fusion"); configure_fonts(app)
-        window=MainWindow(args.map); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
+        window=MainWindow(args.map); window.fill_voids.setChecked(args.fill_voids); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
         window.ensurePolished(); app.processEvents()
         screenshot_ok=window.grab().save(str(folder/"packaged-interface.png"))
         layer_previews=[]
@@ -539,6 +545,7 @@ def main():
     configure_fonts(app)
     app.setStyle("Fusion")
     window=MainWindow(args.map)
+    window.fill_voids.setChecked(args.fill_voids)
     screen=app.primaryScreen().availableGeometry()
     window.resize(min(1150,screen.width()-40),min(820,screen.height()-60))
     window.show()

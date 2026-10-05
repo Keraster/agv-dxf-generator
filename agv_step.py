@@ -61,12 +61,14 @@ def export_step_file(path: Path, tag: int, settings):
     base,white=print_shapes(tag,settings)
     shapes=(solid_part(base,0,settings.base_thickness),
             solid_part(white,settings.base_thickness,settings.white_thickness))
+    if settings.fill_voids:
+        shapes += (solid_part(base.difference(white), settings.base_thickness, settings.white_thickness),)
     document=TDocStd_Document(TCollection_ExtendedString('XmlXCAF'))
     shapes_tool=XCAFDoc_DocumentTool.ShapeTool_s(document.Main())
     colors_tool=XCAFDoc_DocumentTool.ColorTool_s(document.Main())
     assembly=shapes_tool.NewShape()
     TDataStd_Name.Set_s(assembly,TCollection_ExtendedString(f'TAG_{tag:08d}'))
-    for name,shape,value in zip(('BLACK_BASE','WHITE_PATTERN'),shapes,(0.,1.)):
+    for name,shape,value in zip(('BLACK_BASE','WHITE_PATTERN','BLACK_FILL'),shapes,(0.,1.,0.)):
         label=shapes_tool.AddShape(shape,False)
         TDataStd_Name.Set_s(label,TCollection_ExtendedString(name))
         colors_tool.SetColor(label,Quantity_Color(value,value,value,Quantity_TOC_RGB),XCAFDoc_ColorGen)
