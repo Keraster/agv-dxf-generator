@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from app_state import SettingsStore, backup_registry
 from product_ui import help_dialog, history_dialog
+from agv_plates import layout as plate_layouts, capacity as plate_capacity
+from plate_ui import plate_dialog
 
 from agv_core import (
     VERSION, MAX_TAG, LabelSettings, MapInfo, Plan, UserError, allocate,
@@ -294,11 +296,35 @@ class MainWindow(QMainWindow):
         preset_two = QPushButton("Два слоя · 1,2 мм"); preset_two.clicked.connect(lambda: self.apply_preset(False))
         preset_three = QPushButton("Ровная поверхность · 3 части"); preset_three.clicked.connect(lambda: self.apply_preset(True))
         presets_layout.addWidget(preset_two); presets_layout.addWidget(preset_three)
+        self.reset_defaults_button = QPushButton("Вернуть параметры по умолчанию")
+        self.reset_defaults_button.clicked.connect(self.reset_defaults)
+        self.reset_defaults_button.setToolTip("Размер 87 × 87 мм, R6, база 0,9 мм, белый рисунок 0,3 мм. Учёт номеров и параметры принтера сохраняются.")
+        presets_layout.addWidget(self.reset_defaults_button)
         geometry_layout.addWidget(presets); self.control_widgets.append(presets)
         geometry_layout.addWidget(geometry_group)
         geometry_layout.addWidget(wrapped("Основа 0,9 мм + рисунок 0,3 мм. Заполнение занимает пустоты рядом с рисунком и не увеличивает общую высоту."))
         geometry_layout.addStretch(1); geometry_scroll.setWidget(geometry_page)
         self.tabs.addTab(geometry_scroll, "Метка")
+        printer_scroll=QScrollArea(); printer_scroll.setWidgetResizable(True)
+        printer_page=QWidget(); printer_layout=QVBoxLayout(printer_page)
+        printer_group=QGroupBox("Рабочая область принтера, мм"); printer_form=QFormLayout(printer_group)
+        self.plate_layout=QCheckBox("Сохранять сборки на столах")
+        self.plate_layout.setToolTip("Дополнительно к отдельным меткам создать STEP, 3MF и STL каждого заполненного стола.")
+        printer_form.addRow(self.plate_layout)
+        self.face_down=QCheckBox("Рисунком к столу")
+        self.face_down.setToolTip("Перевернуть объёмные модели на 180°: рисунок снизу, база сверху. Применяется и к отдельным меткам, и к столам.")
+        printer_form.addRow(self.face_down)
+        for name,label,maximum,minimum in (("bed_width","Ширина",2000,20),("bed_depth","Глубина",2000,20),("bed_margin","Отступ от края",500,0),("bed_gap","Зазор между метками",100,.1)):
+            control=QDoubleSpinBox(); control.setRange(minimum,maximum); control.setDecimals(2)
+            control.setValue(getattr(LabelSettings(),name)); control.setSuffix(" мм")
+            setattr(self,name,control); printer_form.addRow(label,control)
+        printer_layout.addWidget(printer_group); self.control_widgets.append(printer_group)
+        self.plate_summary=wrapped("Режим выключен: сохраняются отдельные метки.")
+        printer_layout.addWidget(self.plate_summary)
+        self.preview_plates_button=QPushButton("Показать размещение")
+        self.preview_plates_button.clicked.connect(self.show_plates); printer_layout.addWidget(self.preview_plates_button)
+        printer_layout.addWidget(wrapped("Укажите полезную прямоугольную область стола. Размеры меток не меняются: партия разбивается на несколько столов. Сборки сохраняются вместе с отдельными метками."))
+        printer_layout.addStretch(1); printer_scroll.setWidget(printer_page); self.tabs.addTab(printer_scroll,"Принтер")
         side.addStretch(1)
 
         right = QVBoxLayout(); right.setSpacing(12); main.addLayout(right,1)
@@ -352,9 +378,9 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("Помощь")
         help_menu.addAction("Инструкция", self.show_help).setShortcut('F1')
         help_menu.addAction("О программе", self.show_about)
-        for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness):
+        for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap):
             control.valueChanged.connect(self.schedule_refresh)
-        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d):
+        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down):
             control.toggled.connect(self.schedule_refresh)
         self.output.textChanged.connect(self.schedule_refresh)
         self.manual.textChanged.connect(self.manual_changed)
@@ -370,12 +396,14 @@ class MainWindow(QMainWindow):
         geometry = data.get('geometry', {})
         numbers = {'size': self.size, 'code_size': self.code_size, 'pitch': self.pitch,
                    'corner_radius': self.radius, 'base_thickness': self.base_thickness,
-                   'white_thickness': self.white_thickness}
+                   'white_thickness': self.white_thickness,
+                   'bed_width': self.bed_width, 'bed_depth': self.bed_depth,
+                   'bed_margin': self.bed_margin, 'bed_gap': self.bed_gap}
         for name, control in numbers.items():
             value = geometry.get(name)
             if type(value) in (int, float) and control.minimum() <= value <= control.maximum():
                 control.setValue(value)
-        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d'):
+        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down'):
             if type(geometry.get(name)) is bool:
                 getattr(self, name).setChecked(geometry[name])
         for name in ('count', 'start'):
@@ -422,6 +450,16 @@ class MainWindow(QMainWindow):
 
     def show_help(self):
         help_dialog(self).exec()
+
+    def reset_defaults(self):
+        self.face_down.setChecked(False)
+        self.apply_preset(False)
+        if self.plan: self.show_message('Параметры метки восстановлены: 87 × 87 мм, R6, чёрный 0,9 мм + белый 0,3 мм. Учёт и параметры принтера сохранены.')
+
+    def show_plates(self):
+        self.refresh()
+        if self.plan and self.settings().plate_layout:
+            plate_dialog(self, self.plan.tags, self.settings()).exec()
 
     def show_history(self):
         try:
@@ -506,12 +544,15 @@ class MainWindow(QMainWindow):
     def settings(self):
         return LabelSettings(self.size.value(),self.code_size.value(),self.pitch.value(),
                              self.axes.isChecked(),self.frame.isChecked(),self.caption.isChecked(),self.fill.isChecked(),
-                             self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked())
+                             self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked(),
+                             self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked())
 
     def refresh(self):
         self.debounce.stop()
         if self.worker and self.worker.isRunning(): return
         self.plan=None
+        self.preview_plates_button.setEnabled(False)
+        self.plate_summary.setText("Режим выключен: сохраняются отдельные метки." if not self.plate_layout.isChecked() else "Проверьте параметры стола и список меток.")
         self.table.blockSignals(True); self.table.setRowCount(0)
         self.generate_button.setEnabled(False)
         try:
@@ -538,6 +579,11 @@ class MainWindow(QMainWindow):
                 self.stat_values[1].setText("—")
             settings=self.settings(); settings.validate()
             self.plan=allocate(self.info,self.count.value(),self.start.value(),self.continue_numbers.isChecked(),reserved)
+            if settings.plate_layout:
+                columns, rows=plate_capacity(settings)
+                plates=plate_layouts(self.plan.tags, settings)
+                self.plate_summary.setText(f"На одном столе: до {columns*rows} меток ({columns} × {rows}). Столов на партию: {len(plates)}.\nПоследний стол: {len(plates[-1])} меток.")
+                self.preview_plates_button.setEnabled(True)
             self.table.setRowCount(len(self.plan.tags))
             for row,tag in enumerate(self.plan.tags):
                 category="Нет на карте" if self.info and tag<=self.info.maximum else "Новый"
@@ -554,6 +600,8 @@ class MainWindow(QMainWindow):
                 summary += "Последовательная нумерация без карты."
             if self.info and self.info.duplicates:
                 summary += " Повторы TAG в карте учтены как занятые: " + ", ".join(map(str,self.info.duplicates[:5])) + "."
+            if settings.plate_layout: summary += f" Сборок столов: {len(plates)}."
+            if settings.face_down: summary += " Печать рисунком к столу."
             self.show_message(summary)
         except Exception as e:
             self.plan=None; self.preview.set_label(None,self.settings()); self.preview_title.setText("Предпросмотр")
@@ -635,6 +683,7 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def export_progress(self,done,total,tag):
+        self.progress_bar.setMaximum(total)
         self.progress_bar.setValue(done)
         self.progress_bar.setFormat(f"{done} / {total} — TAG {tag:08d}")
 
@@ -683,13 +732,15 @@ def main():
     parser=argparse.ArgumentParser(description="AGV Data Matrix DXF Generator")
     parser.add_argument("--map")
     parser.add_argument("--fill-voids", action="store_true", help="Enable black void filling")
+    parser.add_argument("--plate-layout", action="store_true")
+    parser.add_argument("--face-down", action="store_true")
     parser.add_argument("--self-check",metavar="OUTPUT_FOLDER")
     args=parser.parse_args()
     if args.self_check:
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        result=export_batch(folder,plan,LabelSettings(fill_voids=args.fill_voids),info)
+        result=export_batch(folder,plan,LabelSettings(fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down),info)
         audit=[]
         for file in Path(result.folder).rglob("*.dxf"):
             import ezdxf
@@ -697,7 +748,7 @@ def main():
             audit.append({"file":file.name,"errors":len(doc.audit().errors),"units":doc.units,
                           "layers":sorted({e.dxf.layer for e in doc.modelspace()})})
         app=QApplication(sys.argv[:1]); app.setStyle("Fusion"); configure_fonts(app)
-        window=MainWindow(args.map); window.fill_voids.setChecked(args.fill_voids); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
+        window=MainWindow(args.map); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
         window.ensurePolished(); app.processEvents()
         screenshot_ok=window.grab().save(str(folder/"packaged-interface.png"))
         layer_previews=[]
@@ -732,6 +783,8 @@ def main():
         return 0
     window=MainWindow(args.map, store=store)
     if args.fill_voids: window.fill_voids.setChecked(True)
+    if args.plate_layout: window.plate_layout.setChecked(True)
+    if args.face_down: window.face_down.setChecked(True)
     screen=app.primaryScreen().availableGeometry()
     window.resize(min(1150,screen.width()-40),min(820,screen.height()-60))
     window.show()

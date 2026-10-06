@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -68,6 +68,12 @@ class LabelSettings:
     white_thickness: float = 0.3
     export_3d: bool = True
     fill_voids: bool = False
+    plate_layout: bool = False
+    bed_width: float = 220.0
+    bed_depth: float = 220.0
+    bed_margin: float = 5.0
+    bed_gap: float = 5.0
+    face_down: bool = False
 
     def validate(self):
         for v in (self.size, self.code_size, self.pitch):
@@ -82,6 +88,11 @@ class LabelSettings:
         for thickness in (self.base_thickness, self.white_thickness):
             if not math.isfinite(thickness) or not 0.1 <= thickness <= 20:
                 raise UserError("Толщина каждого слоя должна быть от 0,1 до 20 мм.")
+        if self.plate_layout:
+            if not self.export_3d:
+                raise UserError("Для размещения на столе включите экспорт STEP, 3MF и STL.")
+            from agv_plates import capacity
+            capacity(self)
         module = self.code_size / 12
         if self.pitch - self.code_size < 2 * module + (0.5 if self.axes else 0):
             raise UserError("Недостаточно белого поля между кодами. Увеличьте шаг или уменьшите код.")
@@ -517,16 +528,26 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                     export_print_files(staging, tag, settings, grouped=True)
                 if progress:
                     progress(index+1, len(plan.tags), tag)
+            plates = []
+            if settings.plate_layout:
+                from agv_plates import layout, export_plate
+                layouts = layout(plan.tags, settings)
+                for number, placements in enumerate(layouts, 1):
+                    callback = (lambda: progress(len(plan.tags)+number-1, len(plan.tags)+len(layouts), placements[0].tag)) if progress else None
+                    plates.append(export_plate(staging, number, placements, settings, callback))
+                if progress: progress(len(plan.tags)+len(layouts), len(plan.tags)+len(layouts), plan.tags[-1])
             manifest = {
                 "application": "AGV DXF Generator", "version": VERSION,
                 "created_at": datetime.now().astimezone().isoformat(),
                 "map": {"filename": Path(info.path).name, "sha256": info.digest, "tag_count": len(info.tags)} if info else None,
                 "units": "mm", "settings": asdict(settings),
                 "manual_tags": manual_tags,
+                "plates": plates,
                 "formats": (["DXF", "STEP", "3MF", "STL_BLACK", "STL_WHITE"] + (["STL_FILL"] if settings.fill_voids else [])) if settings.export_3d else ["DXF"],
-                "print_geometry": {"base_z": [0, settings.base_thickness],
-                                   "white_z": [settings.base_thickness, settings.base_thickness+settings.white_thickness],
-                                   "fill_z": [settings.base_thickness, settings.base_thickness+settings.white_thickness] if settings.fill_voids else None,
+                "print_geometry": {"face_down": settings.face_down,
+                                   "base_z": [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.face_down else [0, settings.base_thickness],
+                                   "white_z": [0, settings.white_thickness] if settings.face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness],
+                                   "fill_z": ([0, settings.white_thickness] if settings.face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness]) if settings.fill_voids else None,
                                    "cutout_clearance_mm": 0.005} if settings.export_3d else None,
                 "layers": [{"name": BLACK_LAYER, "role": "black_base", "rgb": [0, 0, 0]},
                            {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}] + ([{"name": "BLACK_FILL", "role": "black_fill", "rgb": [0, 0, 0]}] if settings.fill_voids else []),

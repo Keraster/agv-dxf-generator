@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from shapely import constrained_delaunay_triangles
+from shapely.affinity import scale
 
 from agv_core import LabelSettings, UserError, layer_geometry, polygons
 
@@ -40,6 +41,11 @@ STL не содержит цветов и единиц. Импортируйте
 
 По умолчанию: 87 × 87 мм, R6; чёрный слой 0–0,9 мм, белый 0,9–1,2 мм.
 Точные параметры конкретной партии указаны в manifest.json.
+Режим «Рисунком к столу» поворачивает всю модель на 180° вокруг оси X:
+белый рисунок и заполнение снизу, чёрная база сверху. Общая высота та же.
+DXF сохраняет исходный вид со стороны рисунка.
+Сборки PLATE сохраняют заданное размещение и ориентацию. Не применяйте
+авторасстановку в слайсере, если хотите сохранить рассчитанные зазоры.
 Для одного экструдера возможна смена пластика после чёрной основы:
 граница слоёв печати должна совпадать с заданной толщиной основы.
 
@@ -115,15 +121,24 @@ def print_shapes(tag: int, settings: LabelSettings):
     # Expand the cutouts by 5 microns to remove zero-width corner contacts.
     # This keeps the exterior of the white plate on the original outline.
     white = base.difference(base.difference(white).buffer(CLEARANCE, join_style="mitre"))
+    if settings.face_down:
+        base = scale(base, xfact=1, yfact=-1, origin=(0, settings.size/2))
+        white = scale(white, xfact=1, yfact=-1, origin=(0, settings.size/2))
     return base, white
+
+
+def part_bottom(index, settings):
+    if settings.face_down:
+        return settings.white_thickness if index == 0 else 0
+    return 0 if index == 0 else settings.base_thickness
 
 
 def create_meshes(tag: int, settings: LabelSettings):
     base, white = print_shapes(tag, settings)
-    meshes = (extrude(base, 0, settings.base_thickness),
-              extrude(white, settings.base_thickness, settings.white_thickness))
+    meshes = (extrude(base, part_bottom(0, settings), settings.base_thickness),
+              extrude(white, part_bottom(1, settings), settings.white_thickness))
     if settings.fill_voids:
-        meshes += (extrude(base.difference(white), settings.base_thickness, settings.white_thickness),)
+        meshes += (extrude(base.difference(white), part_bottom(2, settings), settings.white_thickness),)
     return meshes
 
 
@@ -139,9 +154,9 @@ def write_stl(path: Path, mesh: Mesh, name: str):
         file.write(data.tobytes())
 
 
-def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...]):
+def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None):
     model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
-    ET.SubElement(model, "metadata", name="Title").text = f"TAG {tag:08d}"
+    ET.SubElement(model, "metadata", name="Title").text = title or f"TAG {tag:08d}"
     ET.SubElement(model, "metadata", name="Application").text = "AGV DXF Generator"
     resources = ET.SubElement(model, "resources")
     materials = ET.SubElement(resources, "basematerials", id="1")
@@ -156,7 +171,7 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...]):
         triangles = ET.SubElement(element, "triangles")
         for a, b, c in mesh.faces:
             ET.SubElement(triangles, "triangle", v1=str(a), v2=str(b), v3=str(c))
-    assembly = ET.SubElement(resources, "object", id=str(len(meshes)+2), type="model", name=f"TAG_{tag:08d}")
+    assembly = ET.SubElement(resources, "object", id=str(len(meshes)+2), type="model", name=title or f"TAG_{tag:08d}")
     components = ET.SubElement(assembly, "components")
     for oid in map(str, range(2, len(meshes)+2)):
         ET.SubElement(components, "component", objectid=oid)

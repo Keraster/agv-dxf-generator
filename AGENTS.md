@@ -9,3 +9,5 @@ Current default geometry: 87 × 87 mm, R6, black base 0.9 mm, white pattern 0.3 
 Optional fill_voids adds BLACK_FILL in the white layer cutouts at the same height as WHITE_PATTERN; it must not increase total thickness. Test this path with test_fill as well as the two-part regression tests.
 
 Product 2.0 uses SettingsStore in %APPDATA%/AGV-Metki; never migrate or reset user accounting silently. Test lifecycle changes with test_product. Installer AppId and default installation directory must remain stable across releases. Do not put user results in the installer payload.
+
+Product 2.1 adds optional plate_layout (bed_width/depth/margin/gap) and independent face_down. Preserve default-off plate mode and individual files. Validate both switches, layout bounds and underside barcode decoding with test_plates/test_orientation. Reset only label geometry and orientation, never numbering or printer area.

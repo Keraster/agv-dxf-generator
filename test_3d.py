@@ -17,16 +17,16 @@ from agv_3d import CORE, export_print_files, print_shapes
 def mesh_image(scene, settings, scale=10):
     image = Image.new('RGB', (round(settings.size*scale)+40,)*2, '#8894a4')
     draw = ImageDraw.Draw(image)
-    for name, color, z in (("BLACK_BASE", "black", settings.base_thickness),
-                           ("WHITE_PATTERN", "white", settings.base_thickness+settings.white_thickness)):
+    for name, color, z in (("BLACK_BASE", "black", settings.white_thickness if settings.face_down else settings.base_thickness),
+                           ("WHITE_PATTERN", "white", 0 if settings.face_down else settings.base_thickness+settings.white_thickness)):
         mesh = scene.geometry[name]
         for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:, :, 2], z), axis=1)]:
-            draw.polygon([(20+x*scale, 20+(settings.size-y)*scale) for x, y, _ in tri], fill=color)
+            draw.polygon([(20+x*scale, 20+(y if settings.face_down else settings.size-y)*scale) for x, y, _ in tri], fill=color)
     if settings.fill_voids:
         mesh=scene.geometry["BLACK_FILL"]
-        z=settings.base_thickness+settings.white_thickness
+        z=0 if settings.face_down else settings.base_thickness+settings.white_thickness
         for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:, :, 2], z), axis=1)]:
-            draw.polygon([(20+x*scale, 20+(settings.size-y)*scale) for x,y,_ in tri], fill="black")
+            draw.polygon([(20+x*scale, 20+(y if settings.face_down else settings.size-y)*scale) for x,y,_ in tri], fill="black")
     return image
 
 

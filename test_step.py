@@ -68,7 +68,7 @@ def label_name(label):
     return name.Get().ToExtString() if label.FindAttribute(TDataStd_Name.GetID_s(),name) else ''
 
 
-def check_step(path, tag, settings):
+def check_step(path, tag, settings, expected_shapes=None, title=None):
     with tempfile.TemporaryDirectory(prefix='AGV_STEP_read_') as td:
         file=Path(td)/'read.step';shutil.copy2(path,file)
         reader=STEPCAFControl_Reader();reader.SetColorMode(True);reader.SetNameMode(True)
@@ -80,12 +80,14 @@ def check_step(path, tag, settings):
     roots=TDF_LabelSequence();tool.GetFreeShapes(roots)
     assert roots.Length()==1,roots.Length()
     root=roots.Value(1)
-    assert label_name(root)==f'TAG_{tag:08d}',label_name(root)
+    assert label_name(root)==(title or f'TAG_{tag:08d}'),label_name(root)
     components=TDF_LabelSequence();tool.GetComponents_s(root,components)
     assert components.Length()==(3 if settings.fill_voids else 2),components.Length()
     expected=dict(zip(('BLACK_BASE','WHITE_PATTERN'),print_shapes(tag,settings)))
     if settings.fill_voids:
         expected['BLACK_FILL']=expected['BLACK_BASE'].difference(expected['WHITE_PATTERN'])
+    if expected_shapes is not None:
+        expected=dict(zip(("BLACK_BASE","WHITE_PATTERN","BLACK_FILL"),expected_shapes))
     parts=[]
     for i in range(1,components.Length()+1):
         component=components.Value(i);label=TDF_Label()
@@ -95,7 +97,7 @@ def check_step(path, tag, settings):
         assert BRepCheck_Analyzer(shape).IsValid()
         solids=list(items(shape,TopAbs_SOLID))
         assert len(solids)==len(list(polygons(expected[name])))
-        bottom=0 if name=='BLACK_BASE' else settings.base_thickness
+        bottom=(settings.white_thickness if name=='BLACK_BASE' else 0) if settings.face_down else (0 if name=='BLACK_BASE' else settings.base_thickness)
         height=settings.base_thickness if name=='BLACK_BASE' else settings.white_thickness
         bounds=Bnd_Box();BRepBndLib.Add_s(shape,bounds)
         low,high=bounds.CornerMin(),bounds.CornerMax()

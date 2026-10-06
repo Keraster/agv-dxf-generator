@@ -87,5 +87,32 @@ class ProductTests(unittest.TestCase):
         self.assertAlmostEqual(w.settings().base_thickness+w.settings().white_thickness,1.2)
         w.size.setValue(20); w.refresh(); self.assertIsNone(w.plan); w.close()
 
+    def test_default_reset_preserves_workspace_and_printer_settings(self):
+        w=MainWindow(); w.start.setValue(100); w.count.setValue(2)
+        w.bed_width.setValue(300); w.plate_layout.setChecked(True)
+        w.fill_voids.setChecked(True); w.face_down.setChecked(True); w.white_thickness.setValue(.7)
+        w.reset_defaults_button.click()
+        self.assertAlmostEqual(w.settings().white_thickness,.3)
+        self.assertFalse(w.settings().fill_voids)
+        self.assertFalse(w.settings().face_down)
+        self.assertEqual(w.settings().bed_width,300)
+        self.assertTrue(w.settings().plate_layout)
+        self.assertEqual(w.plan.tags,(100,101)); w.close()
+
+    def test_printer_mode_toggle_and_persistence(self):
+        with tempfile.TemporaryDirectory() as td:
+            store=SettingsStore(Path(td)/'settings.json')
+            w=MainWindow(store=store); w.output.setText(str(Path(td)/'results'))
+            self.assertFalse(w.settings().plate_layout)
+            w.plate_layout.setChecked(True); w.bed_width.setValue(250); w.bed_depth.setValue(180)
+            w.face_down.setChecked(True); w.bed_gap.setValue(7); w.refresh(); self.assertIsNotNone(w.plan)
+            self.assertTrue(w.preview_plates_button.isEnabled()); w.close()
+            w=MainWindow(store=SettingsStore(store.path))
+            self.assertTrue(w.settings().plate_layout); self.assertTrue(w.settings().face_down); self.assertEqual(w.settings().bed_gap,7)
+            self.assertEqual(w.settings().bed_depth,180)
+            w.bed_width.setValue(20); w.refresh(); self.assertIsNone(w.plan)
+            w.plate_layout.setChecked(False); w.refresh(); self.assertIsNotNone(w.plan)
+            self.assertFalse(w.preview_plates_button.isEnabled()); w.close()
+
 
 if __name__=='__main__': unittest.main(verbosity=2)
