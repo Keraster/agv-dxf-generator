@@ -114,5 +114,18 @@ class ProductTests(unittest.TestCase):
             w.plate_layout.setChecked(False); w.refresh(); self.assertIsNotNone(w.plan)
             self.assertFalse(w.preview_plates_button.isEnabled()); w.close()
 
+    def test_per_plate_quantity_saved_and_reset_keeps_printer_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'settings.json'
+            w=MainWindow(store=SettingsStore(path)); w.output.setText(str(Path(td)/'results'))
+            self.assertEqual(w.tags_per_plate.value(),0)
+            w.plate_layout.setChecked(True); w.tags_per_plate.setValue(3); w.refresh()
+            self.assertIsNotNone(w.plan); w.reset_defaults_button.click()
+            self.assertEqual(w.settings().tags_per_plate,3); w.close()
+            w=MainWindow(store=SettingsStore(path))
+            self.assertEqual(w.settings().tags_per_plate,3)
+            w.tags_per_plate.setValue(5); w.refresh(); self.assertIsNone(w.plan)
+            w.tags_per_plate.setValue(0); w.refresh(); self.assertIsNotNone(w.plan); w.close()
+
 
 if __name__=='__main__': unittest.main(verbosity=2)

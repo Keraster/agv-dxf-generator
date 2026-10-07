@@ -311,6 +311,11 @@ class MainWindow(QMainWindow):
         self.plate_layout=QCheckBox("Сохранять сборки на столах")
         self.plate_layout.setToolTip("Дополнительно к отдельным меткам создать STEP, 3MF и STL каждого заполненного стола.")
         printer_form.addRow(self.plate_layout)
+        self.tags_per_plate=QSpinBox(); self.tags_per_plate.setRange(0,5000)
+        self.tags_per_plate.setSpecialValueText("Авто (максимум)")
+        self.tags_per_plate.setAccessibleName("Меток на одном plate")
+        self.tags_per_plate.setToolTip("Количество целых меток TAG на одном столе. Авто — заполнить по вместимости. Последний стол может быть неполным.")
+        printer_form.addRow("Меток на plate", self.tags_per_plate)
         self.face_down=QCheckBox("Рисунком к столу")
         self.face_down.setToolTip("Перевернуть объёмные модели на 180°: рисунок снизу, база сверху. Применяется и к отдельным меткам, и к столам.")
         printer_form.addRow(self.face_down)
@@ -378,7 +383,7 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("Помощь")
         help_menu.addAction("Инструкция", self.show_help).setShortcut('F1')
         help_menu.addAction("О программе", self.show_about)
-        for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap):
+        for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap,self.tags_per_plate):
             control.valueChanged.connect(self.schedule_refresh)
         for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down):
             control.toggled.connect(self.schedule_refresh)
@@ -403,6 +408,9 @@ class MainWindow(QMainWindow):
             value = geometry.get(name)
             if type(value) in (int, float) and control.minimum() <= value <= control.maximum():
                 control.setValue(value)
+        per_plate = geometry.get('tags_per_plate', 0)
+        if type(per_plate) is int and 0 <= per_plate <= 5000:
+            self.tags_per_plate.setValue(per_plate)
         for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down'):
             if type(geometry.get(name)) is bool:
                 getattr(self, name).setChecked(geometry[name])
@@ -545,7 +553,7 @@ class MainWindow(QMainWindow):
         return LabelSettings(self.size.value(),self.code_size.value(),self.pitch.value(),
                              self.axes.isChecked(),self.frame.isChecked(),self.caption.isChecked(),self.fill.isChecked(),
                              self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked(),
-                             self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked())
+                             self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked(),self.tags_per_plate.value())
 
     def refresh(self):
         self.debounce.stop()
@@ -582,7 +590,7 @@ class MainWindow(QMainWindow):
             if settings.plate_layout:
                 columns, rows=plate_capacity(settings)
                 plates=plate_layouts(self.plan.tags, settings)
-                self.plate_summary.setText(f"На одном столе: до {columns*rows} меток ({columns} × {rows}). Столов на партию: {len(plates)}.\nПоследний стол: {len(plates[-1])} меток.")
+                self.plate_summary.setText(f"На plate: {settings.tags_per_plate or columns*rows} меток. Вместимость стола: {columns*rows}. Столов на партию: {len(plates)}.\nПоследний стол: {len(plates[-1])} меток.")
                 self.preview_plates_button.setEnabled(True)
             self.table.setRowCount(len(self.plan.tags))
             for row,tag in enumerate(self.plan.tags):
@@ -733,6 +741,7 @@ def main():
     parser.add_argument("--map")
     parser.add_argument("--fill-voids", action="store_true", help="Enable black void filling")
     parser.add_argument("--plate-layout", action="store_true")
+    parser.add_argument("--tags-per-plate", type=int, default=0)
     parser.add_argument("--face-down", action="store_true")
     parser.add_argument("--self-check",metavar="OUTPUT_FOLDER")
     args=parser.parse_args()
@@ -740,7 +749,7 @@ def main():
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        result=export_batch(folder,plan,LabelSettings(fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down),info)
+        result=export_batch(folder,plan,LabelSettings(fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate),info)
         audit=[]
         for file in Path(result.folder).rglob("*.dxf"):
             import ezdxf
@@ -748,7 +757,7 @@ def main():
             audit.append({"file":file.name,"errors":len(doc.audit().errors),"units":doc.units,
                           "layers":sorted({e.dxf.layer for e in doc.modelspace()})})
         app=QApplication(sys.argv[:1]); app.setStyle("Fusion"); configure_fonts(app)
-        window=MainWindow(args.map); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
+        window=MainWindow(args.map); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
         window.ensurePolished(); app.processEvents()
         screenshot_ok=window.grab().save(str(folder/"packaged-interface.png"))
         layer_previews=[]
@@ -785,6 +794,7 @@ def main():
     if args.fill_voids: window.fill_voids.setChecked(True)
     if args.plate_layout: window.plate_layout.setChecked(True)
     if args.face_down: window.face_down.setChecked(True)
+    if args.tags_per_plate: window.tags_per_plate.setValue(args.tags_per_plate)
     screen=app.primaryScreen().availableGeometry()
     window.resize(min(1150,screen.width()-40),min(820,screen.height()-60))
     window.show()

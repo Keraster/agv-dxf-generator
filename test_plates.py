@@ -44,6 +44,21 @@ def check_plate(folder, number, placements, settings):
 
 
 class PlateTests(unittest.TestCase):
+    def test_requested_quantity_splits_batch_and_respects_bed(self):
+        s=LabelSettings(plate_layout=True,tags_per_plate=3)
+        plates=layout(range(10),s)
+        self.assertEqual([len(p) for p in plates],[3,3,3,1])
+        self.assertEqual([p.tag for plate in plates for p in plate],list(range(10)))
+        for plate in plates:
+            for p in plate:
+                self.assertGreaterEqual(p.x,s.bed_margin)
+                self.assertGreaterEqual(p.y,s.bed_margin)
+                self.assertLessEqual(p.x+s.size,s.bed_width-s.bed_margin)
+                self.assertLessEqual(p.y+s.size,s.bed_depth-s.bed_margin)
+        for value in (-1,1.5,True,5,5001):
+            with self.assertRaises(UserError): replace(s,tags_per_plate=value).validate()
+        self.assertEqual([len(p) for p in layout(range(10),replace(s,tags_per_plate=0))],[4,4,2])
+
     def test_grid_bounds_spacing_and_all_tags_once(self):
         s=LabelSettings(plate_layout=True)
         self.assertEqual(capacity(s),(2,2))

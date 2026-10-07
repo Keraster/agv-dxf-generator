@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -74,6 +74,7 @@ class LabelSettings:
     bed_margin: float = 5.0
     bed_gap: float = 5.0
     face_down: bool = False
+    tags_per_plate: int = 0
 
     def validate(self):
         for v in (self.size, self.code_size, self.pitch):

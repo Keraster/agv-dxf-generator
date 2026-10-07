@@ -29,12 +29,16 @@ def capacity(settings):
     rows = floor((settings.bed_depth-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.size+settings.bed_gap))
     if columns < 1 or rows < 1:
         raise UserError('Метка не помещается на стол с заданным отступом. Измените размеры стола, отступ или размер метки.')
+    if type(settings.tags_per_plate) is not int or not 0 <= settings.tags_per_plate <= 5000:
+        raise UserError("Количество меток на plate должно быть целым числом от 1 до 5000, либо 0 для автоматического заполнения.")
+    if settings.tags_per_plate > columns*rows:
+        raise UserError(f"На стол помещается максимум {columns*rows} меток, а выбрано {settings.tags_per_plate}. Уменьшите количество на plate или измените рабочую область.")
     return columns, rows
 
 
 def layout(tags, settings):
     columns, rows = capacity(settings)
-    tags = list(tags); count = columns*rows; result = []
+    tags = list(tags); count = settings.tags_per_plate or columns*rows; result = []
     for start in range(0, len(tags), count):
         group = tags[start:start+count]
         used_rows = ceil(len(group)/columns)

@@ -33,7 +33,7 @@ def plate_dialog(parent, tags, settings):
     plates=layout(tags,settings); columns,rows=capacity(settings)
     dialog=QDialog(parent); dialog.setWindowTitle('Размещение на печатных столах'); dialog.resize(680,690)
     ui=QVBoxLayout(dialog)
-    label=QLabel(f'{settings.bed_width:g} × {settings.bed_depth:g} мм · до {columns*rows} меток на столе · столов: {len(plates)}')
+    label=QLabel(f'{settings.bed_width:g} × {settings.bed_depth:g} мм · по {settings.tags_per_plate or columns*rows} меток на plate · столов: {len(plates)}')
     label.setWordWrap(True); ui.addWidget(label)
     selector=QSpinBox(); selector.setRange(1,len(plates)); selector.setPrefix('Стол '); ui.addWidget(selector)
     preview=PlatePreview(plates,settings); ui.addWidget(preview,1)
