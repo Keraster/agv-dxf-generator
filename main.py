@@ -801,6 +801,9 @@ def main():
         if check_plates:
             editor=plate_dialog(window,plan.tags,check_settings,check_plates)
             editor.ensurePolished(); app.processEvents()
+            editor.nudge(0,1); editor.undo()
+            assert editor.plates == check_plates
+            editor.redo(); editor.undo()
             assert editor.validate()
             assert editor.grab().save(str(folder/'packaged-plate-editor.png'))
             editor.close()

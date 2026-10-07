@@ -22,6 +22,70 @@ class EditorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app=QApplication.instance() or QApplication([])
 
+    def test_alignment_distribution_single_and_group_center(self):
+        s=LabelSettings(plate_layout=True,bed_width=400,bed_depth=400)
+        parts=[[Placement(1,10,10),Placement(2,130,120),Placement(3,300,300)]]
+        d=PlateEditor(None,[1,2,3],s,parts); d.select_all()
+        for mode,axis,value in (('left','x',10),('right','x',300),('bottom','y',10),('top','y',300),('center_x','x',155),('center_y','y',155)):
+            d.align_selected(mode)
+            self.assertEqual([getattr(p,axis) for p in d.plates[0]],[value]*3)
+            self.assertTrue(d.validate()); d.undo(); self.assertEqual(d.plates,parts)
+        d.align_selected('distribute_x'); self.assertEqual(d.plates[0][1].x,155); d.undo()
+        d.align_selected('distribute_y'); self.assertEqual(d.plates[0][1].y,155); d.undo()
+        d.align_selected('bed_center')
+        self.assertAlmostEqual(min(p.x for p in d.plates[0])+max(p.x for p in d.plates[0])+s.size,s.bed_width)
+        self.assertEqual(d.plates[0][1].x-d.plates[0][0].x,120)
+        d.undo(); d.select_tag(0); d.align_selected('right'); self.assertEqual(d.plates[0][0].x,308)
+        d.undo(); d.select_tag(1); d.align_selected('center_x'); self.assertEqual(d.plates[0][1].x,156.5)
+        d.close()
+
+    def test_group_drag_is_one_undo_and_keyboard_shortcuts(self):
+        s=LabelSettings(plate_layout=True)
+        d=PlateEditor(None,[1,2],s); d.show(); self.app.processEvents()
+        initial=d.snapshot()[0]
+        def point(i):
+            p=d.plates[0][i]; scale,left,top=d.preview.transform()
+            return QPoint(round(left+(p.x+20)*scale),round(top+(s.bed_depth-p.y-20)*scale))
+        QTest.mouseClick(d.preview,Qt.LeftButton,Qt.ControlModifier,point(1))
+        self.assertEqual(d.preview.selections,{0,1})
+        start=point(0); scale=d.preview.transform()[0]
+        QTest.mousePress(d.preview,Qt.LeftButton,pos=start)
+        QTest.mouseMove(d.preview,start+QPoint(0,-round(5*scale)))
+        QTest.mouseMove(d.preview,start+QPoint(0,-round(10*scale)))
+        QTest.mouseRelease(d.preview,Qt.LeftButton,pos=start+QPoint(0,-round(10*scale)))
+        self.assertEqual(len(d.undo_stack),1)
+        self.assertAlmostEqual(d.plates[0][1].y-initial[0][1].y,10,delta=.5)
+        self.assertAlmostEqual(d.plates[0][1].y,d.plates[0][0].y)
+        moved=d.snapshot()[0]
+        QTest.keyClick(d.preview,Qt.Key_Z,Qt.ControlModifier); self.assertEqual(d.plates,initial)
+        QTest.keyClick(d.preview,Qt.Key_Y,Qt.ControlModifier); self.assertEqual(d.plates,moved)
+        field=d.x.lineEdit(); field.setFocus()
+        QTest.keyClick(field,Qt.Key_Z,Qt.ControlModifier); self.assertEqual(d.plates,initial)
+        QTest.keyClick(field,Qt.Key_Z,Qt.ControlModifier|Qt.ShiftModifier); self.assertEqual(d.plates,moved)
+        d.undo(); d.preview.setFocus()
+        QTest.keyClick(d.preview,Qt.Key_Up,Qt.AltModifier)
+        self.assertAlmostEqual(d.plates[0][0].y,initial[0][0].y+.1)
+        self.assertFalse(d.redo_stack)
+        QTest.keyClick(d.preview,Qt.Key_Up,Qt.ShiftModifier)
+        self.assertAlmostEqual(d.plates[0][0].y,initial[0][0].y+10.1)
+        d.close()
+
+    def test_snap_bounds_invalid_alignment_and_history_across_plates(self):
+        s=LabelSettings(plate_layout=True,tags_per_plate=2)
+        d=PlateEditor(None,[1,2,3],s)
+        d.select_all(); d.snap.setChecked(True); d.grid.setValue(5)
+        d.begin_drag(); d.drag_move(17,73); d.end_drag()
+        self.assertEqual(d.plates[0][0].x,15); self.assertEqual(d.plates[0][0].y,75)
+        d.nudge(-1000,-1000)
+        self.assertEqual(d.plates[0][0].x,5); self.assertEqual(d.plates[0][0].y,5)
+        self.assertEqual(d.plates[0][1].x-d.plates[0][0].x,92)
+        d.align_selected('left'); self.assertFalse(d.validate()); d.undo(); self.assertTrue(d.validate())
+        first=d.snapshot()[0]; d.selector.setValue(2); d.move_selected(10,20)
+        changed=d.snapshot()[0]; d.reset_layout(); d.undo(); self.assertEqual(d.plates,changed)
+        d.undo(); self.assertEqual(d.plates,first); self.assertEqual(d.selector.value(),2)
+        d.undo(); self.assertEqual(d.selector.value(),1)
+        d.close()
+
     def test_invalid_positions_and_membership_rejected_before_export(self):
         s=LabelSettings(plate_layout=True)
         for plates in ([[Placement(1,-1,5)]], [[Placement(1,200,5)]],

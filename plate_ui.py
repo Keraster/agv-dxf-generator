@@ -1,21 +1,27 @@
-from PySide6.QtCore import Qt, QRectF, Signal
-from PySide6.QtGui import QPainter, QColor, QPen
+from PySide6.QtCore import Qt, QRectF, Signal, QEvent
+from PySide6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QSpinBox, QWidget,
-    QHBoxLayout, QComboBox, QDoubleSpinBox, QPushButton, QDialogButtonBox)
+    QHBoxLayout, QComboBox, QDoubleSpinBox, QPushButton, QDialogButtonBox, QCheckBox, QLineEdit)
 
 from agv_plates import layout, capacity, Placement, validate_layout
 from agv_core import UserError
 
 
 class PlatePreview(QWidget):
-    selected = Signal(int)
+    selected = Signal(int, bool)
     moved = Signal(float, float)
+    drag_started = Signal()
+    drag_finished = Signal()
+    nudged = Signal(float, float)
+    select_all = Signal()
 
     def __init__(self, plates, settings):
         super().__init__()
         self.plates, self.settings, self.index = plates, settings, 0
         self.selection = 0
+        self.selections = {0}
         self.drag_offset = None
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(300,300)
 
     def transform(self):
@@ -29,11 +35,15 @@ class PlatePreview(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton: return
+        self.setFocus()
         x,y=self.point_mm(event.position())
         for i,p in reversed(list(enumerate(self.plates[self.index]))):
             if p.x <= x <= p.x+self.settings.size and p.y <= y <= p.y+self.settings.size:
-                self.selection=i; self.drag_offset=(x-p.x,y-p.y)
-                self.selected.emit(i); self.update(); break
+                toggle=bool(event.modifiers() & Qt.ControlModifier)
+                self.selected.emit(i,toggle)
+                if not toggle:
+                    self.drag_offset=(x-p.x,y-p.y); self.drag_started.emit()
+                self.update(); break
 
     def mouseMoveEvent(self, event):
         if self.drag_offset is None: return
@@ -43,7 +53,17 @@ class PlatePreview(QWidget):
                         round(max(m,min(y-dy,s.bed_depth-m-s.size)),2))
 
     def mouseReleaseEvent(self, event):
-        self.drag_offset=None
+        if self.drag_offset is not None:
+            self.drag_offset=None; self.drag_finished.emit()
+
+    def keyPressEvent(self, event):
+        if event.key()==Qt.Key_A and event.modifiers() & Qt.ControlModifier:
+            self.select_all.emit(); return
+        directions={Qt.Key_Left:(-1,0),Qt.Key_Right:(1,0),Qt.Key_Up:(0,1),Qt.Key_Down:(0,-1)}
+        if event.key() in directions:
+            step=.1 if event.modifiers() & Qt.AltModifier else (10 if event.modifiers() & Qt.ShiftModifier else 1)
+            dx,dy=directions[event.key()]; self.nudged.emit(dx*step,dy*step); return
+        super().keyPressEvent(event)
 
     def paintEvent(self, event):
         p=QPainter(self); p.setRenderHint(QPainter.Antialiasing)
@@ -57,7 +77,7 @@ class PlatePreview(QWidget):
         p.drawRect(QRectF(left+m*scale,top+m*scale,(s.bed_width-2*m)*scale,(s.bed_depth-2*m)*scale))
         for i,part in enumerate(self.plates[self.index]):
             rect=QRectF(left+part.x*scale,top+(s.bed_depth-part.y-s.size)*scale,s.size*scale,s.size*scale)
-            p.setPen(QPen(QColor('#2458c8'),3 if i==self.selection else 1)); p.setBrush(QColor('#cddfff' if i==self.selection else '#e8efff'))
+            p.setPen(QPen(QColor('#2458c8'),3 if i in self.selections else 1)); p.setBrush(QColor('#cddfff' if i in self.selections else '#e8efff'))
             p.drawRoundedRect(rect,s.corner_radius*scale,s.corner_radius*scale)
             p.setPen(QColor('#17263c'))
             p.drawText(rect,Qt.AlignCenter, f'TAG\n{part.tag:08d}')
@@ -68,10 +88,19 @@ class PlateEditor(QDialog):
         super().__init__(parent)
         self.tags, self.settings = list(tags), settings
         self.plates=[list(p) for p in plates] if plates is not None else layout(tags,settings)
-        self.setWindowTitle('Редактор размещения на столах'); self.resize(720,790)
+        self.undo_stack=[]; self.redo_stack=[]; self.drag_before=None
+        self.setWindowTitle('Редактор размещения на столах'); self.resize(880,min(870,self.screen().availableGeometry().height()-60))
         ui=QVBoxLayout(self)
-        hint=QLabel('Перетащите метку мышью или задайте X/Y её левого нижнего угла в мм.\nВид сверху; начало координат — левый нижний угол стола.')
+        hint=QLabel('Ctrl + клик — несколько меток; Ctrl+A на столе — все. Стрелки — 1 мм, Shift — 10 мм, Alt — 0,1 мм.\nX/Y — левый нижний угол активной метки. Начало координат — левый нижний угол стола.')
         hint.setWordWrap(True); ui.addWidget(hint)
+        history=QHBoxLayout(); ui.addLayout(history)
+        self.undo_button=QPushButton('Отменить · Ctrl+Z'); self.redo_button=QPushButton('Повторить · Ctrl+Y')
+        history.addWidget(self.undo_button); history.addWidget(self.redo_button)
+        self.all_button=QPushButton('Выделить все на столе'); history.addWidget(self.all_button)
+        self.undo_button.clicked.connect(self.undo); self.redo_button.clicked.connect(self.redo)
+        self.all_button.clicked.connect(self.select_all)
+        for keys,callback in (('Ctrl+Z',self.undo),('Ctrl+Y',self.redo),('Ctrl+Shift+Z',self.redo)):
+            shortcut=QShortcut(QKeySequence(keys),self); shortcut.activated.connect(callback)
         row=QHBoxLayout(); ui.addLayout(row)
         self.selector=QSpinBox(); self.selector.setRange(1,len(self.plates)); self.selector.setPrefix('Стол ')
         row.addWidget(self.selector)
@@ -80,9 +109,25 @@ class PlateEditor(QDialog):
         self.x=QDoubleSpinBox(); self.y=QDoubleSpinBox()
         for name,control,maximum in (('X',self.x,settings.bed_width),('Y',self.y,settings.bed_depth)):
             control.setRange(0,maximum); control.setDecimals(2); control.setSuffix(' мм')
+            control.setKeyboardTracking(False)
             control.setAccessibleName(f'Координата {name} метки')
             coords.addWidget(QLabel(name)); coords.addWidget(control)
             control.valueChanged.connect(self.coordinates_changed)
+        self.snap=QCheckBox('Привязка при перетаскивании')
+        self.grid=QDoubleSpinBox(); self.grid.setRange(.1,50); self.grid.setValue(1); self.grid.setSuffix(' мм'); self.grid.setDecimals(1)
+        self.grid.setToolTip('Шаг привязки активной метки к координатной сетке. Расстояния внутри группы сохраняются.')
+        coords.addWidget(self.snap); coords.addWidget(self.grid)
+        alignment=QHBoxLayout(); ui.addLayout(alignment)
+        self.align_mode=QComboBox()
+        for title,key in (('По левому краю','left'),('По правому краю','right'),('По нижнему краю','bottom'),
+                          ('По верхнему краю','top'),('Центры по X','center_x'),('Центры по Y','center_y'),
+                          ('Группу в центр стола','bed_center'),('Равные интервалы по X','distribute_x'),('Равные интервалы по Y','distribute_y')):
+            self.align_mode.addItem(title,key)
+        self.align_mode.setToolTip('Несколько меток: относительно границ выделенной группы. Одна метка: относительно рабочей области стола. Равные интервалы: от трёх меток.')
+        alignment.addWidget(self.align_mode,1)
+        self.align_button=QPushButton('Выровнять'); alignment.addWidget(self.align_button)
+        self.align_button.clicked.connect(lambda:self.align_selected(self.align_mode.currentData()))
+        self.selection_label=QLabel(); alignment.addWidget(self.selection_label)
         self.preview=PlatePreview(self.plates,settings); ui.addWidget(self.preview,1)
         self.summary=QLabel(); self.summary.setWordWrap(True); self.summary.setMinimumHeight(45); ui.addWidget(self.summary)
         self.reset_button=QPushButton('Автоматически разместить все столы'); ui.addWidget(self.reset_button)
@@ -93,10 +138,17 @@ class PlateEditor(QDialog):
         self.buttons.accepted.connect(self.accept); self.buttons.rejected.connect(self.reject)
         self.selector.valueChanged.connect(self.select_plate)
         self.tag_selector.currentIndexChanged.connect(self.select_tag)
-        self.preview.selected.connect(self.tag_selector.setCurrentIndex)
-        self.preview.moved.connect(self.move_selected)
+        self.preview.selected.connect(self.pick_tag)
+        self.preview.moved.connect(self.drag_move)
+        self.preview.drag_started.connect(self.begin_drag)
+        self.preview.drag_finished.connect(self.end_drag)
+        self.preview.nudged.connect(self.nudge)
+        self.preview.select_all.connect(self.select_all)
         self.reset_button.clicked.connect(self.reset_layout)
         self.select_plate(1)
+        for field in self.findChildren(QLineEdit): field.installEventFilter(self)
+        for button in self.findChildren(QPushButton): button.setAutoDefault(False)
+        self.update_history()
 
     def select_plate(self, value):
         self.preview.index=value-1
@@ -107,18 +159,129 @@ class PlateEditor(QDialog):
     def select_tag(self, index):
         if index < 0: return
         self.preview.selection=index
+        self.preview.selections={index}
+        self.sync_selection()
+
+    def sync_selection(self):
+        index=self.preview.selection
+        self.tag_selector.blockSignals(True); self.tag_selector.setCurrentIndex(index); self.tag_selector.blockSignals(False)
         p=self.plates[self.preview.index][index]
         for control,value in ((self.x,p.x),(self.y,p.y)):
             control.blockSignals(True); control.setValue(value); control.blockSignals(False)
+        self.selection_label.setText(f'Выбрано: {len(self.preview.selections)}')
         self.preview.update(); self.validate()
+
+    def pick_tag(self,index,toggle=False):
+        selected=self.preview.selections
+        if toggle:
+            if index in selected and len(selected)>1: selected.remove(index)
+            else: selected.add(index)
+            self.preview.selection=index if index in selected else min(selected)
+        else:
+            if index not in selected: self.preview.selections={index}
+            self.preview.selection=index
+        self.sync_selection()
+
+    def select_all(self):
+        self.preview.selections=set(range(len(self.plates[self.preview.index])))
+        self.sync_selection(); self.preview.setFocus()
+
+    def snapshot(self):
+        return ([list(p) for p in self.plates], self.preview.index, self.preview.selection, set(self.preview.selections))
+
+    def record(self,before):
+        if before[0] != self.plates:
+            self.undo_stack.append(before); self.undo_stack=self.undo_stack[-100:]; self.redo_stack.clear()
+        self.update_history()
+
+    def update_history(self):
+        self.undo_button.setEnabled(bool(self.undo_stack)); self.redo_button.setEnabled(bool(self.redo_stack))
+
+    def restore(self,state):
+        plates,index,primary,selected=state
+        self.plates=[list(p) for p in plates]; self.preview.plates=self.plates
+        self.selector.blockSignals(True); self.selector.setValue(index+1); self.selector.blockSignals(False)
+        self.select_plate(index+1); self.preview.selection=primary; self.preview.selections=set(selected)
+        self.sync_selection(); self.update_history()
+
+    def undo(self):
+        self.end_drag()
+        if self.undo_stack:
+            self.redo_stack.append(self.snapshot()); self.restore(self.undo_stack.pop())
+
+    def redo(self):
+        self.end_drag()
+        if self.redo_stack:
+            self.undo_stack.append(self.snapshot()); self.restore(self.redo_stack.pop())
+
+    def eventFilter(self,watched,event):
+        if event.type() in (QEvent.ShortcutOverride,QEvent.KeyPress) and event.modifiers() & Qt.ControlModifier and event.key() in (Qt.Key_Z,Qt.Key_Y):
+            if event.type()==QEvent.KeyPress:
+                if event.key()==Qt.Key_Y or event.modifiers() & Qt.ShiftModifier: self.redo()
+                else: self.undo()
+            event.accept(); return True
+        return super().eventFilter(watched,event)
+
+    def begin_drag(self):
+        self.drag_before=self.snapshot()
+
+    def end_drag(self):
+        if self.drag_before is not None:
+            before=self.drag_before; self.drag_before=None; self.record(before)
+        self.preview.drag_offset=None
+
+    def drag_move(self,x,y):
+        if self.snap.isChecked():
+            step=self.grid.value(); x=round(x/step)*step; y=round(y/step)*step
+        p=self.plates[self.preview.index][self.preview.selection]
+        self.translate_selected(x-p.x,y-p.y,clamp=True,record=False)
+
+    def nudge(self,dx,dy):
+        self.translate_selected(dx,dy,clamp=True)
+
+    def translate_selected(self,dx,dy,clamp=False,record=True):
+        before=self.snapshot(); plate=self.plates[self.preview.index]; selected=self.preview.selections
+        if clamp:
+            s=self.settings; parts=[plate[i] for i in selected]
+            dx=max(s.bed_margin-min(p.x for p in parts),min(dx,s.bed_width-s.bed_margin-s.size-max(p.x for p in parts)))
+            dy=max(s.bed_margin-min(p.y for p in parts),min(dy,s.bed_depth-s.bed_margin-s.size-max(p.y for p in parts)))
+        for i in selected:
+            p=plate[i]; plate[i]=Placement(p.tag,round(p.x+dx,6),round(p.y+dy,6))
+        self.sync_selection()
+        if record: self.record(before)
 
     def coordinates_changed(self):
         self.move_selected(self.x.value(),self.y.value())
 
     def move_selected(self, x, y):
-        i=self.preview.index; j=self.preview.selection
-        p=self.plates[i][j]; self.plates[i][j]=Placement(p.tag,x,y)
-        self.select_tag(j)
+        p=self.plates[self.preview.index][self.preview.selection]
+        self.translate_selected(x-p.x,y-p.y)
+
+    def align_selected(self,mode):
+        before=self.snapshot(); plate=self.plates[self.preview.index]
+        indices=sorted(self.preview.selections); parts=[plate[i] for i in indices]; s=self.settings
+        xmin=min(p.x for p in parts); xmax=max(p.x for p in parts)
+        ymin=min(p.y for p in parts); ymax=max(p.y for p in parts)
+        if mode=='bed_center':
+            self.translate_selected((s.bed_width-s.size-xmin-xmax)/2,(s.bed_depth-s.size-ymin-ymax)/2); return
+        if mode.startswith('distribute'):
+            if len(indices)<3:
+                self.summary.setText('Для равных интервалов выделите не менее трёх меток.'); return
+            axis='x' if mode.endswith('_x') else 'y'
+            indices.sort(key=lambda i:getattr(plate[i],axis))
+            low=getattr(plate[indices[0]],axis); high=getattr(plate[indices[-1]],axis)
+            for n,i in enumerate(indices):
+                p=plate[i]; value=low+(high-low)*n/(len(indices)-1)
+                plate[i]=Placement(p.tag,value if axis=='x' else p.x,value if axis=='y' else p.y)
+        else:
+            if len(indices)==1:
+                xmin=ymin=s.bed_margin; xmax=s.bed_width-s.bed_margin-s.size; ymax=s.bed_depth-s.bed_margin-s.size
+            for i in indices:
+                p=plate[i]
+                x={'left':xmin,'right':xmax,'center_x':(xmin+xmax)/2}.get(mode,p.x)
+                y={'bottom':ymin,'top':ymax,'center_y':(ymin+ymax)/2}.get(mode,p.y)
+                plate[i]=Placement(p.tag,x,y)
+        self.sync_selection(); self.record(before)
 
     def validate(self):
         try:
@@ -133,8 +296,10 @@ class PlateEditor(QDialog):
         return True
 
     def reset_layout(self):
+        before=self.snapshot()
         self.plates=layout(self.tags,self.settings); self.preview.plates=self.plates
         self.select_plate(self.selector.value())
+        self.record(before)
 
     def accept(self):
         if self.validate(): super().accept()
