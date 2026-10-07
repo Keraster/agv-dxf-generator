@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -490,12 +490,18 @@ def folder_lock(folder: Path):
 
 
 def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
-                 info: MapInfo | None = None, progress: Callable | None = None) -> ExportResult:
+                 info: MapInfo | None = None, progress: Callable | None = None, custom_plates=None) -> ExportResult:
     settings.validate()
     if not plan.tags or len(set(plan.tags)) != len(plan.tags):
         raise UserError("Список меток пуст или содержит повторы.")
     for tag in plan.tags:
         payloads(tag)
+    layouts = None
+    if settings.plate_layout:
+        from agv_plates import layout, validate_layout
+        layouts = validate_layout(custom_plates if custom_plates is not None else layout(plan.tags, settings), plan.tags, settings)
+    elif custom_plates is not None:
+        raise UserError('Для ручного размещения включите сохранение сборок на столах.')
     if info:
         if hashlib.sha256(Path(info.path).read_bytes()).hexdigest() != info.digest:
             raise UserError("Карта изменилась после загрузки. Загрузите её заново перед экспортом.")
@@ -531,8 +537,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                     progress(index+1, len(plan.tags), tag)
             plates = []
             if settings.plate_layout:
-                from agv_plates import layout, export_plate
-                layouts = layout(plan.tags, settings)
+                from agv_plates import export_plate
                 for number, placements in enumerate(layouts, 1):
                     callback = (lambda: progress(len(plan.tags)+number-1, len(plan.tags)+len(layouts), placements[0].tag)) if progress else None
                     plates.append(export_plate(staging, number, placements, settings, callback))

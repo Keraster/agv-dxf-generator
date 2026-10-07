@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from shapely.affinity import translate
-from shapely.geometry import MultiPolygon
+from shapely.geometry import MultiPolygon, box
 
 from agv_core import UserError, polygons
 
@@ -62,6 +62,33 @@ def plate_shapes(placements, settings):
         for bucket, shape in zip(parts, shapes):
             bucket.extend(polygons(translate(shape, xoff=placement.x, yoff=placement.y)))
     return tuple(MultiPolygon(bucket) for bucket in parts)
+
+
+def validate_layout(plates, tags, settings):
+    """Validate the complete edited batch before any export files are written."""
+    columns, rows = capacity(settings)
+    limit = settings.tags_per_plate or columns*rows
+    actual = [p.tag for plate in plates for p in plate]
+    if not plates or len(actual) != len(set(actual)) or set(actual) != set(tags):
+        raise UserError('Размещение должно содержать каждую метку партии ровно один раз.')
+    for number, plate in enumerate(plates, 1):
+        if not 1 <= len(plate) <= limit:
+            raise UserError(f'Стол {number}: недопустимое количество меток.')
+        shapes = []
+        for p in plate:
+            if not all(isfinite(v) for v in (p.x, p.y)):
+                raise UserError(f'Стол {number}: координаты должны быть конечными числами.')
+            m = settings.bed_margin
+            if (p.x < m-1e-7 or p.y < m-1e-7 or
+                    p.x+settings.size > settings.bed_width-m+1e-7 or
+                    p.y+settings.size > settings.bed_depth-m+1e-7):
+                raise UserError(f'Стол {number}: TAG {p.tag:08d} выходит за рабочую область с отступом.')
+            shape = box(p.x, p.y, p.x+settings.size, p.y+settings.size)
+            for other, other_tag in shapes:
+                if shape.distance(other) < settings.bed_gap-1e-7:
+                    raise UserError(f'Стол {number}: между TAG {other_tag:08d} и TAG {p.tag:08d} нужен зазор {settings.bed_gap:g} мм.')
+            shapes.append((shape, p.tag))
+    return plates
 
 
 def export_plate(folder, number, placements, settings, progress=None):

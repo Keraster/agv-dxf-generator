@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from app_state import SettingsStore, backup_registry
 from product_ui import help_dialog, history_dialog
-from agv_plates import layout as plate_layouts, capacity as plate_capacity
+from agv_plates import layout as plate_layouts, capacity as plate_capacity, Placement, validate_layout
 from plate_ui import plate_dialog
 
 from agv_core import (
@@ -122,9 +122,10 @@ class ExportWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, folder, plan, settings, info):
+    def __init__(self, folder, plan, settings, info, custom_plates=None):
         super().__init__()
         self.folder, self.plan, self.settings, self.info = folder, plan, settings, info
+        self.custom_plates = custom_plates
 
     def run(self):
         def report(done, total, tag):
@@ -132,7 +133,7 @@ class ExportWorker(QThread):
                 raise UserError("Экспорт отменён. Завершённая партия не создана.")
             self.progress.emit(done,total,tag)
         try:
-            self.succeeded.emit(export_batch(self.folder,self.plan,self.settings,self.info,report))
+            self.succeeded.emit(export_batch(self.folder,self.plan,self.settings,self.info,report,self.custom_plates))
         except Exception as e:
             if not isinstance(e, UserError):
                 logging.exception('Export failed')
@@ -194,6 +195,8 @@ class MainWindow(QMainWindow):
         self.test_mode = False
         self.manual_folder = None
         self.manual_drafts = {}
+        self.custom_layout = self.saved_state.get('custom_layout')
+        self.layout_notice = ''
         self.setWindowTitle(f"AGV Метки · {VERSION}")
         self.setMinimumSize(910, 650)
         self.resize(1150,820)
@@ -326,7 +329,7 @@ class MainWindow(QMainWindow):
         printer_layout.addWidget(printer_group); self.control_widgets.append(printer_group)
         self.plate_summary=wrapped("Режим выключен: сохраняются отдельные метки.")
         printer_layout.addWidget(self.plate_summary)
-        self.preview_plates_button=QPushButton("Показать размещение")
+        self.preview_plates_button=QPushButton("Редактировать размещение")
         self.preview_plates_button.clicked.connect(self.show_plates); printer_layout.addWidget(self.preview_plates_button)
         printer_layout.addWidget(wrapped("Укажите полезную прямоугольную область стола. Размеры меток не меняются: партия разбивается на несколько столов. Сборки сохраняются вместе с отдельными метками."))
         printer_layout.addStretch(1); printer_scroll.setWidget(printer_page); self.tabs.addTab(printer_scroll,"Принтер")
@@ -437,6 +440,7 @@ class MainWindow(QMainWindow):
                              'geometry': asdict(self.settings()), 'count': self.count.value(),
                              'start': self.start.value(), 'continue_numbers': self.continue_numbers.isChecked(),
                              'manual_drafts': self.manual_drafts,
+                             'custom_layout': self.custom_layout,
                              'last_result': self.saved_state.get('last_result', '')})
         except OSError:
             self.statusBar().showMessage('Не удалось сохранить настройки. Проверьте доступ к папке профиля Windows.')
@@ -467,7 +471,30 @@ class MainWindow(QMainWindow):
     def show_plates(self):
         self.refresh()
         if self.plan and self.settings().plate_layout:
-            plate_dialog(self, self.plan.tags, self.settings()).exec()
+            dialog=plate_dialog(self, self.plan.tags, self.settings(),self.current_plates())
+            if dialog.exec():
+                self.custom_layout={'context': self.layout_context(),
+                                    'plates': [[asdict(p) for p in plate] for plate in dialog.plates]}
+                self.layout_notice=''
+                self.refresh()
+
+    def layout_context(self):
+        s=self.settings()
+        return {'tags': list(self.plan.tags), 'output': str(Path(self.output.text().strip()).resolve()),
+                'geometry': [s.size,s.bed_width,s.bed_depth,s.bed_margin,s.bed_gap,s.tags_per_plate]}
+
+    def current_plates(self):
+        s=self.settings()
+        if self.custom_layout is not None:
+            try:
+                if self.custom_layout['context'] != self.layout_context():
+                    raise ValueError('changed')
+                plates=[[Placement(**p) for p in plate] for plate in self.custom_layout['plates']]
+                return validate_layout(plates,self.plan.tags,s)
+            except (KeyError,TypeError,ValueError,UserError):
+                self.custom_layout=None
+                self.layout_notice='Ручное размещение сброшено: изменились параметры/номера или сохранённые позиции недопустимы.'
+        return plate_layouts(self.plan.tags,s)
 
     def show_history(self):
         try:
@@ -589,8 +616,9 @@ class MainWindow(QMainWindow):
             self.plan=allocate(self.info,self.count.value(),self.start.value(),self.continue_numbers.isChecked(),reserved)
             if settings.plate_layout:
                 columns, rows=plate_capacity(settings)
-                plates=plate_layouts(self.plan.tags, settings)
+                plates=self.current_plates()
                 self.plate_summary.setText(f"На plate: {settings.tags_per_plate or columns*rows} меток. Вместимость стола: {columns*rows}. Столов на партию: {len(plates)}.\nПоследний стол: {len(plates[-1])} меток.")
+                self.plate_summary.setText(self.plate_summary.text()+'\n'+('Ручное размещение.' if self.custom_layout else 'Автоматическое размещение.')+('\n'+self.layout_notice if self.layout_notice else ''))
                 self.preview_plates_button.setEnabled(True)
             self.table.setRowCount(len(self.plan.tags))
             for row,tag in enumerate(self.plan.tags):
@@ -678,7 +706,8 @@ class MainWindow(QMainWindow):
         if not self.persist_manual(show_status=False) or not self.plan: return
         self.last_export_error=None
         self.last_result=None; self.open_folder_button.setEnabled(False)
-        self.worker=ExportWorker(self.output.text().strip(),self.plan,self.settings(),self.info)
+        self.worker=ExportWorker(self.output.text().strip(),self.plan,self.settings(),self.info,
+                                 self.current_plates() if self.settings().plate_layout else None)
         self.worker.progress.connect(self.export_progress)
         self.worker.succeeded.connect(self.export_success)
         self.worker.failed.connect(self.export_failure)
@@ -749,7 +778,12 @@ def main():
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        result=export_batch(folder,plan,LabelSettings(fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate),info)
+        check_settings=LabelSettings(fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate)
+        check_plates=plate_layouts(plan.tags,check_settings) if args.plate_layout else None
+        if check_plates:
+            for plate in check_plates:
+                p=plate[0]; plate[0]=Placement(p.tag,check_settings.bed_margin,p.y)
+        result=export_batch(folder,plan,check_settings,info,custom_plates=check_plates)
         audit=[]
         for file in Path(result.folder).rglob("*.dxf"):
             import ezdxf
@@ -764,6 +798,12 @@ def main():
         for index, name in ((1,"black-base"),(2,"white-pattern")):
             window.layer_view.setCurrentIndex(index); app.processEvents()
             layer_previews.append(window.grab().save(str(folder/(name+".png"))))
+        if check_plates:
+            editor=plate_dialog(window,plan.tags,check_settings,check_plates)
+            editor.ensurePolished(); app.processEvents()
+            assert editor.validate()
+            assert editor.grab().save(str(folder/'packaged-plate-editor.png'))
+            editor.close()
         window.close()
         (folder/"self-check.json").write_text(json.dumps({"version":VERSION,"map_tags":len(info.tags) if info else None,"allocated":plan.tags,"audit":audit,"qt_widgets_rendered":screenshot_ok,"layer_previews_rendered":all(layer_previews),"print_files":{"step":len(list(Path(result.folder).rglob('*.step'))),"3mf":len(list(Path(result.folder).rglob('*.3mf'))),"stl":len(list(Path(result.folder).rglob('*.stl')))}},ensure_ascii=False,indent=2),encoding="utf-8")
         return 0
