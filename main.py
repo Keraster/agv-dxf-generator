@@ -21,14 +21,14 @@ from PySide6.QtWidgets import (
 )
 
 from app_state import SettingsStore, backup_registry
-from product_ui import help_dialog, history_dialog
+from product_ui import help_dialog, history_dialog, IssuedTagsDialog
 from agv_plates import layout as plate_layouts, capacity as plate_capacity, Placement, validate_layout
 from plate_ui import plate_dialog
 
 from agv_core import (
     VERSION, MAX_TAG, LabelSettings, MapInfo, Plan, UserError, allocate,
     create_dxf, export_batch, issued_tags, payloads, read_map, vector_rectangles, layer_geometry, polygons,
-    read_registry, parse_manual_tags, format_manual_tags, save_manual_tags,
+    read_registry, parse_manual_tags, format_manual_tags, save_manual_tags, explicit_plan, release_issued_tags,
 )
 
 
@@ -122,10 +122,11 @@ class ExportWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, folder, plan, settings, info, custom_plates=None):
+    def __init__(self, folder, plan, settings, info, custom_plates=None, allow_repeats=False):
         super().__init__()
         self.folder, self.plan, self.settings, self.info = folder, plan, settings, info
         self.custom_plates = custom_plates
+        self.allow_repeats = allow_repeats
 
     def run(self):
         def report(done, total, tag):
@@ -133,7 +134,7 @@ class ExportWorker(QThread):
                 raise UserError("Экспорт отменён. Завершённая партия не создана.")
             self.progress.emit(done,total,tag)
         try:
-            self.succeeded.emit(export_batch(self.folder,self.plan,self.settings,self.info,report,self.custom_plates))
+            self.succeeded.emit(export_batch(self.folder,self.plan,self.settings,self.info,report,self.custom_plates,self.allow_repeats))
         except Exception as e:
             if not isinstance(e, UserError):
                 logging.exception('Export failed')
@@ -235,6 +236,7 @@ class MainWindow(QMainWindow):
         side.addWidget(group); self.control_widgets.append(group)
 
         group = QGroupBox("2. Новые номера"); form = QFormLayout(group); form.setVerticalSpacing(10)
+        self.number_form=form
         self.count = QSpinBox(); self.count.setRange(1,5000); self.count.setValue(10)
         self.count.setAccessibleName("Количество новых меток"); form.addRow("Количество", self.count)
         self.start = QSpinBox(); self.start.setRange(0,MAX_TAG); self.start.setValue(1)
@@ -242,7 +244,18 @@ class MainWindow(QMainWindow):
         self.continue_numbers = QCheckBox("Продолжать нумерацию\nпосле максимума карты")
         self.continue_numbers.setToolTip("Сначала заполняются пропуски. Если их не хватает, используются номера выше максимального TAG карты.")
         form.addRow(self.continue_numbers)
-        form.addRow(wrapped("Номера, занятые на карте и уже созданные в выбранной папке, пропускаются."))
+        self.free_numbers_hint=wrapped("Номера, занятые на карте и уже созданные в выбранной папке, пропускаются.")
+        form.addRow(self.free_numbers_hint)
+        self.explicit_mode=QCheckBox('Указать TAG / повторная печать')
+        form.addRow(self.explicit_mode)
+        self.explicit_tags=QPlainTextEdit(); self.explicit_tags.setMaximumHeight(64)
+        self.explicit_tags.setPlaceholderText('Например: 519, 600–605')
+        self.explicit_tags.setAccessibleName('TAG для печати без проверки повторов')
+        form.addRow(self.explicit_tags)
+        self.explicit_hint=wrapped('В этом режиме создаются указанные TAG, включая занятые на карте и в учёте. Число меток определяется списком.')
+        form.addRow(self.explicit_hint)
+        self.issued_button=QPushButton('Созданные метки: удалить / повторить')
+        self.issued_button.clicked.connect(self.manage_issued); form.addRow(self.issued_button)
         side.addWidget(group); self.control_widgets.append(group)
 
         group = QGroupBox("Размеры и слои, мм"); form = QFormLayout(group); form.setVerticalSpacing(8)
@@ -392,6 +405,8 @@ class MainWindow(QMainWindow):
             control.toggled.connect(self.schedule_refresh)
         self.output.textChanged.connect(self.schedule_refresh)
         self.manual.textChanged.connect(self.manual_changed)
+        self.explicit_mode.toggled.connect(self.schedule_refresh)
+        self.explicit_tags.textChanged.connect(self.schedule_refresh)
         self.restore_state()
         self.restoring = False
         if self.map_path:
@@ -426,6 +441,7 @@ class MainWindow(QMainWindow):
             self.continue_numbers.setChecked(data['continue_numbers'])
         self.manual_drafts = {k: v for k, v in data.get('manual_drafts', {}).items()
                               if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(data.get('explicit_tags'),str): self.explicit_tags.setPlainText(data['explicit_tags'])
         if not isinstance(self.map_path, str):
             self.map_path = ''
 
@@ -440,6 +456,7 @@ class MainWindow(QMainWindow):
                              'geometry': asdict(self.settings()), 'count': self.count.value(),
                              'start': self.start.value(), 'continue_numbers': self.continue_numbers.isChecked(),
                              'manual_drafts': self.manual_drafts,
+                             'explicit_tags': self.explicit_tags.toPlainText(),
                              'custom_layout': self.custom_layout,
                              'last_result': self.saved_state.get('last_result', '')})
         except OSError:
@@ -501,6 +518,20 @@ class MainWindow(QMainWindow):
             history_dialog(self, self.output.text().strip()).exec()
         except (UserError, OSError) as exc:
             self.show_message(str(exc), True)
+
+    def manage_issued(self):
+        if self.worker and self.worker.isRunning(): return
+        try:
+            if self.store and self.store.blocked: raise UserError(self.store.warning)
+            if self.workspace_missing(): raise UserError('Папка учёта недоступна.')
+            if not self.output.text().strip(): raise UserError('Выберите папку сохранения.')
+            dialog=IssuedTagsDialog(self,self.output.text().strip()); dialog.exec()
+            if dialog.reprint_tags:
+                self.explicit_tags.setPlainText(format_manual_tags(dialog.reprint_tags))
+                self.explicit_mode.setChecked(True)
+            self.refresh()
+        except (UserError,OSError) as exc:
+            self.show_message(str(exc),True)
 
     def show_about(self):
         QMessageBox.information(self, 'О программе',
@@ -586,6 +617,11 @@ class MainWindow(QMainWindow):
         self.debounce.stop()
         if self.worker and self.worker.isRunning(): return
         self.plan=None
+        explicit=self.explicit_mode.isChecked()
+        for control in (self.count,self.start,self.continue_numbers,self.free_numbers_hint):
+            self.number_form.setRowVisible(control,not explicit)
+        self.explicit_tags.setVisible(explicit); self.explicit_hint.setVisible(explicit)
+        self.count.setEnabled(not explicit); self.start.setEnabled(not explicit)
         self.preview_plates_button.setEnabled(False)
         self.plate_summary.setText("Режим выключен: сохраняются отдельные метки." if not self.plate_layout.isChecked() else "Проверьте параметры стола и список меток.")
         self.table.blockSignals(True); self.table.setRowCount(0)
@@ -600,20 +636,20 @@ class MainWindow(QMainWindow):
             saved_manual = set(read_registry(Path(folder))["manual_tags"])
             state = "сохранено" if manual == saved_manual else "сохранится при экспорте"
             self.manual_status.setText(f"Исключено вручную: {len(manual)} · {state}")
-            if self.import_error:
+            if self.import_error and not explicit:
                 raise UserError("Карта не загружена из-за ошибки. Выберите корректную карту или нажмите «Без карты».")
             if not self.output.text().strip(): raise UserError("Выберите папку сохранения.")
             reserved = issued_tags(folder, include_manual=False) | manual
             self.stat_values[0].setText(str(len(self.info.tags)) if self.info else "—")
             self.stat_values[2].setText(str(len(reserved)))
-            self.continue_numbers.setEnabled(self.info is not None)
+            self.continue_numbers.setEnabled(self.info is not None and not explicit)
             if self.info:
                 total=max(0,self.info.maximum-self.start.value()+1)-sum(self.start.value()<=n<=self.info.maximum for n in self.info.tags | reserved)
                 self.stat_values[1].setText(str(total))
             else:
                 self.stat_values[1].setText("—")
             settings=self.settings(); settings.validate()
-            self.plan=allocate(self.info,self.count.value(),self.start.value(),self.continue_numbers.isChecked(),reserved)
+            self.plan=explicit_plan(self.explicit_tags.toPlainText()) if explicit else allocate(self.info,self.count.value(),self.start.value(),self.continue_numbers.isChecked(),reserved)
             if settings.plate_layout:
                 columns, rows=plate_capacity(settings)
                 plates=self.current_plates()
@@ -623,6 +659,7 @@ class MainWindow(QMainWindow):
             self.table.setRowCount(len(self.plan.tags))
             for row,tag in enumerate(self.plan.tags):
                 category="Нет на карте" if self.info and tag<=self.info.maximum else "Новый"
+                if explicit: category='Повтор' if tag in reserved or (self.info and tag in self.info.tags) else 'Указан вручную'
                 self.table.setItem(row,0,QTableWidgetItem(f"{tag:08d}"))
                 self.table.setItem(row,1,QTableWidgetItem(category))
             self.table.blockSignals(False); self.table.selectRow(0)
@@ -630,7 +667,9 @@ class MainWindow(QMainWindow):
             formats = "DXF + STEP + 3D" if settings.export_3d else "DXF"
             self.generate_button.setText(f"Создать {len(self.plan.tags)} меток · {formats}")
             summary=f"К созданию: {len(self.plan.tags)} меток. "
-            if self.info:
+            if explicit:
+                summary += 'Указанные TAG: проверка занятости отключена, повторы разрешены.'
+            elif self.info:
                 summary += f"Из пропусков: {self.plan.gap_count}. После максимума: {self.plan.continuation_count}."
             else:
                 summary += "Последовательная нумерация без карты."
@@ -699,7 +738,7 @@ class MainWindow(QMainWindow):
 
     def start_export(self):
         if self.worker and self.worker.isRunning(): return
-        if getattr(self,"import_error",False):
+        if getattr(self,"import_error",False) and not self.explicit_mode.isChecked():
             self.show_message("Исправьте загрузку карты или выберите «Без карты».",True); return
         self.refresh()
         if not self.plan: return
@@ -707,7 +746,7 @@ class MainWindow(QMainWindow):
         self.last_export_error=None
         self.last_result=None; self.open_folder_button.setEnabled(False)
         self.worker=ExportWorker(self.output.text().strip(),self.plan,self.settings(),self.info,
-                                 self.current_plates() if self.settings().plate_layout else None)
+                                 self.current_plates() if self.settings().plate_layout else None,self.explicit_mode.isChecked())
         self.worker.progress.connect(self.export_progress)
         self.worker.succeeded.connect(self.export_success)
         self.worker.failed.connect(self.export_failure)
@@ -807,6 +846,18 @@ def main():
             assert editor.validate()
             assert editor.grab().save(str(folder/'packaged-plate-editor.png'))
             editor.close()
+        accounting_folder=folder/'accounting-check'
+        accounting_settings=LabelSettings(export_3d=False)
+        export_batch(accounting_folder,explicit_plan('519'),accounting_settings)
+        release_issued_tags(accounting_folder,{519})
+        assert issued_tags(accounting_folder,False)==set()
+        export_batch(accounting_folder,explicit_plan('519'),accounting_settings)
+        export_batch(accounting_folder,explicit_plan('519'),accounting_settings,allow_repeats=True)
+        assert issued_tags(accounting_folder,False)=={519}
+        accounting_dialog=IssuedTagsDialog(window,accounting_folder)
+        accounting_dialog.ensurePolished(); app.processEvents()
+        assert accounting_dialog.grab().save(str(folder/'packaged-accounting.png'))
+        accounting_dialog.close()
         window.close()
         (folder/"self-check.json").write_text(json.dumps({"version":VERSION,"map_tags":len(info.tags) if info else None,"allocated":plan.tags,"audit":audit,"qt_widgets_rendered":screenshot_ok,"layer_previews_rendered":all(layer_previews),"print_files":{"step":len(list(Path(result.folder).rglob('*.step'))),"3mf":len(list(Path(result.folder).rglob('*.3mf'))),"stl":len(list(Path(result.folder).rglob('*.stl')))}},ensure_ascii=False,indent=2),encoding="utf-8")
         return 0

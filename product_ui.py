@@ -4,9 +4,9 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QTextBrowser, QTableWidget, QTableWidgetItem, QHeaderView)
+    QPushButton, QTextBrowser, QTableWidget, QTableWidgetItem, QHeaderView, QLineEdit)
 
-from agv_core import VERSION
+from agv_core import VERSION, issued_tags, release_issued_tags, UserError
 from app_state import batch_history
 
 
@@ -32,6 +32,8 @@ HELP = '''<h1>AGV Метки</h1>
 <p>«Нет на карте» — свободный номер внутри диапазона карты. «Новый» — номер вне этого диапазона. Программа заполняет пропуски <b>номеров</b>, а не места на карте. Карта никогда не изменяется.</p>
 <p>Каждая папка результатов — отдельный учёт. Существующие файлы и реестр защищают от повторной выдачи. Настройки и последняя папка сохраняются между запусками и обновлениями. Черновик ручных номеров сохраняется локально; для общего учёта нажмите «Сохранить список» или выполните экспорт.</p>
 <p>При обновлении с версий 1.x выберите прежнюю папку результатов. Переносить сами файлы не нужно. В меню «Файл» можно сохранить резервную копию реестра. Для переноса на другой ПК скопируйте всю папку результатов и выберите её в программе.</p>
+<h2>Брак и повторная печать</h2>
+<p>В разделе «Новые номера» кнопка «Созданные метки: удалить / повторить» открывает список созданных TAG текущей папки. Выберите один или несколько номеров (Ctrl/Shift), затем «Удалить из учёта» для снятия бракованных меток с учёта. Старые файлы и история партий сохраняются; карта и ручные исключения по-прежнему учитываются. «Повторить выбранные» подготавливает выбранные номера к новой печати. Для любых номеров включите «Указать TAG / повторная печать» и введите TAG или диапазоны, например 519, 600–605. В этом режиме занятость в учёте и карте не проверяется; создаётся новая папка партии без перезаписи предыдущей. Каждый TAG из списка печатается один раз, до 5000 разных номеров за партию. После экспорта номера снова учитываются как созданные. Текст списка сохраняется между запусками, но режим повторов при новом запуске выключен.</p>
 <h2>Слои и печать</h2>
 <p>По умолчанию: 87 × 87 мм, R6, чёрная база 0,9 мм + белый рисунок 0,3 мм = 1,2 мм. Надпись: TAG и восемь цифр. Каждая метка содержит 16 Data Matrix; это не обычный QR-код.</p>
 <p>Заполнение пустот добавляет третью чёрную часть <b>BLACK_FILL</b> на высоте белого рисунка. Поверхность становится ровной, общая толщина не увеличивается. Сборка: база → белый паттерн → заполнение.</p>
@@ -87,3 +89,58 @@ def history_dialog(parent, folder):
     layout.addLayout(actions)
     if rows: table.selectRow(0)
     return dialog
+
+
+class IssuedTagsDialog(QDialog):
+    def __init__(self,parent,folder):
+        super().__init__(parent)
+        self.folder=folder; self.reprint_tags=[]
+        self.setWindowTitle('Созданные метки — учёт и повторная печать'); self.resize(680,580)
+        ui=QVBoxLayout(self)
+        description=QLabel('Выберите метки с Ctrl/Shift. Удаление снимает их с учёта созданных в выбранной папке. Файлы и история сохраняются. Номера на карте и в ручном списке остаются занятыми; для них используйте повторную печать.')
+        description.setWordWrap(True); ui.addWidget(description)
+        self.search=QLineEdit(); self.search.setPlaceholderText('Поиск по номеру TAG'); ui.addWidget(self.search)
+        self.table=QTableWidget(0,1); self.table.setHorizontalHeaderLabels(['Созданный TAG'])
+        self.table.setSelectionBehavior(QTableWidget.SelectRows); self.table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers); self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        ui.addWidget(self.table)
+        self.status=QLabel(); self.status.setWordWrap(True); ui.addWidget(self.status)
+        row=QHBoxLayout(); ui.addLayout(row)
+        self.remove_button=QPushButton('Удалить из учёта'); row.addWidget(self.remove_button)
+        self.repeat_button=QPushButton('Повторить выбранные'); row.addWidget(self.repeat_button)
+        close=QPushButton('Закрыть'); row.addWidget(close); close.clicked.connect(self.accept)
+        self.remove_button.clicked.connect(self.remove_selected); self.repeat_button.clicked.connect(self.repeat_selected)
+        self.search.textChanged.connect(self.filter_rows); self.table.itemSelectionChanged.connect(self.update_buttons)
+        for button in (close,self.remove_button,self.repeat_button): button.setAutoDefault(False)
+        self.reload()
+
+    def reload(self):
+        self.tags=sorted(issued_tags(self.folder,include_manual=False))
+        self.table.setRowCount(len(self.tags))
+        for row,tag in enumerate(self.tags): self.table.setItem(row,0,QTableWidgetItem(f'{tag:08d}'))
+        self.table.clearSelection(); self.filter_rows()
+        self.status.setText(f'В учёте созданных: {len(self.tags)}.')
+
+    def filter_rows(self):
+        query=self.search.text().strip().lower().replace('tag','').strip()
+        self.table.clearSelection()
+        for row,tag in enumerate(self.tags): self.table.setRowHidden(row,query not in f'{tag:08d}')
+        self.update_buttons()
+
+    def selected_tags(self):
+        return [self.tags[index.row()] for index in self.table.selectionModel().selectedRows() if index.row()<len(self.tags) and not self.table.isRowHidden(index.row())]
+
+    def update_buttons(self):
+        count=len(self.selected_tags())
+        self.remove_button.setEnabled(count>0); self.repeat_button.setEnabled(0<count<=5000)
+
+    def remove_selected(self):
+        try:
+            removed=release_issued_tags(self.folder,self.selected_tags())
+            self.reload(); self.status.setText(f'Снято с учёта: {len(removed)}. Файлы и история сохранены.')
+        except (UserError,OSError) as exc:
+            self.status.setText(str(exc))
+
+    def repeat_selected(self):
+        self.reprint_tags=self.selected_tags()
+        if self.reprint_tags: self.accept()

@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -186,6 +186,12 @@ def read_registry(folder: Path) -> dict:
         data.setdefault("manual_tags", [])
         if not isinstance(data["manual_tags"], list) or any(type(n) is not int or not 0 <= n <= MAX_TAG for n in data["manual_tags"]):
             raise ValueError("некорректный список существующих меток")
+        released = data.get('released_files', {})
+        if not isinstance(data.get('release_history',[]),list):
+            raise ValueError('некорректная история снятия с учёта')
+        if not isinstance(released, dict) or any(not isinstance(k,str) or not k.isascii() or not k.isdigit() or not 0 <= int(k) <= MAX_TAG or
+                not isinstance(v,list) or any(not isinstance(p,str) for p in v) for k,v in released.items()):
+            raise ValueError('некорректный список снятых с учёта меток')
         return data
     except (OSError, ValueError, TypeError, AttributeError) as e:
         raise UserError(f"Не удалось прочитать учёт созданных меток ({REGISTRY}): {e}") from e
@@ -197,15 +203,53 @@ def issued_tags(folder: str | Path, include_manual: bool = True) -> set[int]:
     tags = set(registry["issued_tags"])
     if include_manual:
         tags.update(registry["manual_tags"])
-    if folder.is_dir():
-        # Final batch files continue reserving their IDs if registry writing failed.
-        for file in folder.rglob("TAG_*.*"):
-            if any(p.startswith(".AGV_pending_") for p in file.relative_to(folder).parts):
-                continue
-            match = re.fullmatch(r"TAG_(\d{8})(?:_(?:BLACK|WHITE|FILL))?\.(?:dxf|step|stp|3mf|stl)", file.name, re.IGNORECASE)
-            if match:
-                tags.add(int(match.group(1)))
+    released = {int(k):set(v) for k,v in registry.get('released_files',{}).items()}
+    # Only historical files explicitly released by the user are ignored. A new
+    # batch still reserves its tags even if its registry update fails.
+    for tag, name in tag_files(folder):
+        if name not in released.get(tag,set()): tags.add(tag)
     return tags
+
+
+def tag_files(folder):
+    for file in folder.rglob('TAG_*.*'):
+        relative=file.relative_to(folder)
+        if not file.is_file() or any(p.startswith('.AGV_pending_') for p in relative.parts): continue
+        match=re.fullmatch(r'TAG_(\d{8})(?:_(?:BLACK|WHITE|FILL))?\.(?:dxf|step|stp|3mf|stl)',file.name,re.IGNORECASE)
+        if match: yield int(match[1]),relative.as_posix()
+
+
+def release_issued_tags(folder, tags):
+    """Remove issued reservations, retaining files, history, map/manual exclusions."""
+    tags=set(tags)
+    if not tags or any(type(n) is not int or not 0 <= n <= MAX_TAG for n in tags):
+        raise UserError('Выберите созданные метки для удаления из учёта.')
+    folder=Path(folder).resolve()
+    with folder_lock(folder):
+        registry=read_registry(folder)
+        active=issued_tags(folder,include_manual=False)
+        removed=tags & active
+        if not removed: raise UserError('Выбранные метки уже отсутствуют в учёте созданных.')
+        released={int(k):set(v) for k,v in registry.get('released_files',{}).items()}
+        for tag,name in tag_files(folder):
+            if tag in removed: released.setdefault(tag,set()).add(name)
+        registry['released_files']={str(k):sorted(v) for k,v in released.items()}
+        registry['issued_tags']=sorted(active-removed)
+        registry.setdefault('release_history',[]).append({'tags':sorted(removed),'created_at':datetime.now().astimezone().isoformat()})
+        temp=folder/('.registry_'+uuid.uuid4().hex+'.tmp')
+        try:
+            temp.write_text(json.dumps(registry,ensure_ascii=False,indent=2),encoding='utf-8')
+            os.replace(temp,folder/REGISTRY)
+        finally:
+            temp.unlink(missing_ok=True)
+        return removed
+
+
+def explicit_plan(text):
+    tags=parse_manual_tags(text)
+    if not 1 <= len(tags) <= 5000:
+        raise UserError('Укажите от 1 до 5000 TAG для печати. Например: 519, 600–605.')
+    return Plan(tuple(sorted(tags)),0,0,None)
 
 
 def parse_manual_tags(text: str) -> set[int]:
@@ -490,7 +534,7 @@ def folder_lock(folder: Path):
 
 
 def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
-                 info: MapInfo | None = None, progress: Callable | None = None, custom_plates=None) -> ExportResult:
+                 info: MapInfo | None = None, progress: Callable | None = None, custom_plates=None, allow_repeats=False) -> ExportResult:
     settings.validate()
     if not plan.tags or len(set(plan.tags)) != len(plan.tags):
         raise UserError("Список меток пуст или содержит повторы.")
@@ -502,7 +546,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
         layouts = validate_layout(custom_plates if custom_plates is not None else layout(plan.tags, settings), plan.tags, settings)
     elif custom_plates is not None:
         raise UserError('Для ручного размещения включите сохранение сборок на столах.')
-    if info:
+    if info and not allow_repeats:
         if hashlib.sha256(Path(info.path).read_bytes()).hexdigest() != info.digest:
             raise UserError("Карта изменилась после загрузки. Загрузите её заново перед экспортом.")
         if set(plan.tags) & info.tags:
@@ -513,7 +557,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
         manual_tags = read_registry(folder)["manual_tags"]
         reserved = reserved_issued | set(manual_tags)
         conflict = reserved & set(plan.tags)
-        if conflict:
+        if conflict and not allow_repeats:
             raise UserError("Эти номера уже созданы в выбранной папке: " + ", ".join(map(str, sorted(conflict)[:12])) + ". Обновите список.")
         batch_id = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + "_" + uuid.uuid4().hex[:6]
         staging = folder / (".AGV_pending_" + batch_id)
@@ -547,6 +591,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 "created_at": datetime.now().astimezone().isoformat(),
                 "map": {"filename": Path(info.path).name, "sha256": info.digest, "tag_count": len(info.tags)} if info else None,
                 "units": "mm", "settings": asdict(settings),
+                "numbering_mode": "explicit_allow_repeats" if allow_repeats else "free_tags",
                 "manual_tags": manual_tags,
                 "plates": plates,
                 "formats": (["DXF", "STEP", "3MF", "STL_BLACK", "STL_WHITE"] + (["STL_FILL"] if settings.fill_voids else [])) if settings.export_3d else ["DXF"],
@@ -571,6 +616,8 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
             try:
                 registry = read_registry(folder)
                 registry["issued_tags"] = sorted(reserved_issued | set(plan.tags))
+                for tag in plan.tags:
+                    registry.get('released_files',{}).pop(str(tag),None)
                 registry["batches"].append({"folder": destination.name, "tags": plan.tags, "created_at":manifest["created_at"]})
                 temp = folder / (".registry_" + uuid.uuid4().hex + ".tmp")
                 try:
