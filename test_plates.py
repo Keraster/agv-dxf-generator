@@ -19,7 +19,7 @@ def check_plate(folder, number, placements, settings):
     stem=f'PLATE_{number:04d}'
     scene=trimesh.load_scene(folder/'3MF'/(stem+'.3mf'))
     shapes=plate_shapes(placements,settings)
-    expected_names=['BLACK_BASE','WHITE_PATTERN']+(['BLACK_FILL'] if settings.fill_voids else [])
+    expected_names=['BLACK_BASE','WHITE_PATTERN']
     assert set(scene.geometry)==set(expected_names)
     scale=8; image=Image.new('RGB',(round(settings.bed_width*scale)+40,round(settings.bed_depth*scale)+40),'#8894a4')
     draw=ImageDraw.Draw(image)
@@ -31,8 +31,12 @@ def check_plate(folder, number, placements, settings):
         x0,y0,x1,y1=shapes[i].bounds
         z0=(settings.white_thickness if i==0 else 0) if settings.face_down else (0 if i==0 else settings.base_thickness)
         z1=z0+(settings.base_thickness if i==0 else settings.white_thickness)
+        expected_volume=shapes[i].area*(z1-z0)
+        if i==0 and settings.fill_voids:
+            expected_volume+=shapes[0].difference(shapes[1]).area*settings.white_thickness
+            z0=0; z1=settings.base_thickness+settings.white_thickness
         assert np.allclose(mesh.bounds,[[x0,y0,z0],[x1,y1,z1]])
-        assert np.isclose(mesh.volume,shapes[i].area*(z1-z0),rtol=1e-7)
+        assert np.isclose(mesh.volume,expected_volume,rtol=1e-7)
         cap=z0 if settings.face_down else z1
         triangles=mesh.triangles[np.all(np.isclose(mesh.triangles[:,:,2],cap),axis=1)]
         for tri in triangles:

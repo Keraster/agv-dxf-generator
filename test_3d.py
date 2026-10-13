@@ -23,7 +23,7 @@ def mesh_image(scene, settings, scale=10):
         for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:, :, 2], z), axis=1)]:
             draw.polygon([(20+x*scale, 20+(y if settings.face_down else settings.size-y)*scale) for x, y, _ in tri], fill=color)
     if settings.fill_voids:
-        mesh=scene.geometry["BLACK_FILL"]
+        mesh=scene.geometry["BLACK_BASE"]
         z=0 if settings.face_down else settings.base_thickness+settings.white_thickness
         for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:, :, 2], z), axis=1)]:
             draw.polygon([(20+x*scale, 20+(y if settings.face_down else settings.size-y)*scale) for x,y,_ in tri], fill="black")
@@ -36,13 +36,10 @@ def check_saved_parts(folder, tag, settings):
     mesh_folder=folder/'3MF' if (folder/'3MF').is_dir() else folder
     stl_folder=folder/'STL' if (folder/'STL').is_dir() else folder
     scene=trimesh.load_scene(mesh_folder/(stem+'.3mf'))
-    assert set(scene.geometry)==({'BLACK_BASE','WHITE_PATTERN','BLACK_FILL'} if settings.fill_voids else {'BLACK_BASE','WHITE_PATTERN'})
+    assert set(scene.geometry)=={'BLACK_BASE','WHITE_PATTERN'}
     assert np.allclose(scene.bounds, [[0,0,0],[settings.size,settings.size,settings.base_thickness+settings.white_thickness]])
     shapes=print_shapes(tag,settings)
     parts=[('BLACK_BASE','BLACK'),('WHITE_PATTERN','WHITE')]
-    if settings.fill_voids:
-        shapes += (shapes[0].difference(shapes[1]),)
-        parts.append(('BLACK_FILL','FILL'))
     reports=[]
     for index,(name,suffix) in enumerate(parts):
         solid=scene.geometry[name]
@@ -52,7 +49,11 @@ def check_saved_parts(folder, tag, settings):
             assert np.all(mesh.area_faces>0)
         assert np.allclose(solid.bounds,stl.bounds,atol=1e-5)
         thickness=(settings.base_thickness,settings.white_thickness,settings.white_thickness)[index]
-        assert np.isclose(solid.volume, shapes[index].area*thickness,rtol=1e-7)
+        expected_volume=shapes[index].area*thickness
+        if index==0 and settings.fill_voids:
+            expected_volume+=shapes[0].difference(shapes[1]).area*settings.white_thickness
+            assert len(solid.split())==1
+        assert np.isclose(solid.volume, expected_volume,rtol=1e-7)
         assert np.isclose(solid.volume, stl.volume,rtol=1e-5)
         reports.append({'part':name,'triangles':len(solid.faces),'volume_mm3':solid.volume,'closed':True})
     codes=zxingcpp.read_barcodes(mesh_image(scene,settings))

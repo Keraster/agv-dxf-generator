@@ -17,11 +17,10 @@ CLEARANCE = 0.005
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PRINT_INSTRUCTIONS = """На каждый TAG: DXF, STEP, 3MF и отдельные STL для каждой части.
 
-При включённом заполнении: BLACK_BASE, WHITE_PATTERN, BLACK_FILL.
-BLACK_FILL — чёрное заполнение вырезов на высоте белого рисунка.
+При включённом заполнении вырезы рисунка объединены с BLACK_BASE.
+Это одно замкнутое чёрное тело без внутренней границы между базой и заполнением.
 Верхняя поверхность ровная; общая толщина не увеличивается.
-STL *_FILL импортируйте вместе с BLACK и WHITE как третью часть объекта.
-Порядок частей в сборке: база, белый паттерн, заполнение.
+Отдельного BLACK_FILL / STL *_FILL нет.
 Порядок печати задаётся в слайсере; для заполнения нужна смена материалов
 внутри верхних слоёв, а не только однократная смена по высоте.
 
@@ -29,7 +28,7 @@ STEP содержит CAD-сборку BLACK_BASE и WHITE_PATTERN с объём
 именами и цветами. Контуры совпадают с объёмными файлами для печати.
 Белая часть включает отдельные островки, опирающиеся на чёрную основу.
 
-Предпочтительно откройте 3MF как модель: один объект с двумя или тремя частями.
+Предпочтительно откройте 3MF как модель: один объект с двумя частями (и отдельным креплением для тары).
 BLACK_BASE — цельная чёрная основа; WHITE_PATTERN — белый верхний рисунок.
 Назначьте этим частям чёрный и белый материал в слайсере. Цвета 3MF служат
 подсказкой; назначение экструдера зависит от слайсера и принтера.
@@ -133,12 +132,31 @@ def part_bottom(index, settings):
     return 0 if index == 0 else settings.base_thickness
 
 
+def filled_base_mesh(base, white, settings):
+    """A single closed shell, without the internal base/fill contact faces."""
+    h=settings.base_thickness; t=settings.white_thickness
+    lower=extrude(base,0,h); upper=extrude(base.difference(white),h,t)
+    cap=extrude(white,h,t)
+    chunks=[]
+    for mesh,z,keep,reverse in ((lower,h,False,False),(upper,h,False,False),(cap,h,True,True)):
+        on_plane=np.all(np.isclose(mesh.vertices[mesh.faces][:,:,2],z,rtol=0,atol=1e-10),axis=1)
+        faces=mesh.faces[on_plane if keep else ~on_plane]
+        chunks.append(mesh.vertices[faces[:,::-1] if reverse else faces])
+    triangles=np.concatenate(chunks)
+    vertices,inverse=np.unique(np.round(triangles.reshape(-1,3),10),axis=0,return_inverse=True)
+    faces=inverse.reshape(-1,3)
+    if settings.print_face_down:
+        vertices[:,2]=h+t-vertices[:,2]; faces=faces[:,::-1]
+    mesh=Mesh(vertices,faces); mesh.validate()
+    return mesh
+
+
 def create_meshes(tag: int, settings: LabelSettings):
     base, white = print_shapes(tag, settings)
     meshes = (extrude(base, part_bottom(0, settings), settings.base_thickness),
               extrude(white, part_bottom(1, settings), settings.white_thickness))
     if settings.fill_voids:
-        meshes += (extrude(base.difference(white), part_bottom(2, settings), settings.white_thickness),)
+        meshes = (filled_base_mesh(base,white,settings),meshes[1])
     if settings.container_mode:
         from agv_mount import mount_mesh
         meshes += (mount_mesh(settings),)
@@ -165,7 +183,7 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
     materials = ET.SubElement(resources, "basematerials", id="1")
     ET.SubElement(materials, "base", name="Black", displaycolor="#000000FF")
     ET.SubElement(materials, "base", name="White", displaycolor="#FFFFFFFF")
-    specs=specs or [(n,"",(0,0,0)) for n in ("BLACK_BASE","WHITE_PATTERN","BLACK_FILL")]
+    specs=specs or [(n,"",(0,0,0)) for n in ("BLACK_BASE","WHITE_PATTERN")]
     if any(n=="MOUNT" for n,_,_ in specs):
         ET.SubElement(materials,"base",name="Mount",displaycolor="#F2731FFF")
     for index, ((name,_,_), mesh) in enumerate(zip(specs, meshes)):

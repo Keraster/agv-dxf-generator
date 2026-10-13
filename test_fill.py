@@ -30,19 +30,20 @@ class FillTests(unittest.TestCase):
             self.assertLess(white.intersection(fill).area, 1e-8)
             self.assertLess(white.union(fill).symmetric_difference(base).area, 1e-8)
             self.assertAlmostEqual(sum(m.volume for m in scene.geometry.values()), base.area*1.2, places=5)
-            self.assertTrue(np.allclose(scene.geometry['BLACK_FILL'].bounds[:,2], [.9,1.2]))
+            self.assertTrue(np.allclose(scene.geometry['BLACK_BASE'].bounds[:,2], [0,1.2]))
             codes = zxingcpp.read_barcodes(rasterize_dxf(folder/'DXF/TAG_00000519.dxf'))
             self.assertEqual({c.text for c in codes}, set(payloads(519)))
             with zipfile.ZipFile(folder/'3MF/TAG_00000519.3mf') as z:
                 model = ET.fromstring(z.read('3D/3dmodel.model'))
             ns = {'m': CORE}
             objects = model.findall('m:resources/m:object', ns)
-            self.assertEqual([o.get('name') for o in objects[:3]], ['BLACK_BASE','WHITE_PATTERN','BLACK_FILL'])
-            self.assertEqual([o.get('pindex') for o in objects[:3]], ['0','1','0'])
-            self.assertEqual([c.get('objectid') for c in objects[3].findall('m:components/m:component',ns)], ['2','3','4'])
+            self.assertEqual([o.get('name') for o in objects[:2]], ['BLACK_BASE','WHITE_PATTERN'])
+            self.assertEqual([o.get('pindex') for o in objects[:2]], ['0','1'])
+            self.assertEqual([c.get('objectid') for c in objects[2].findall('m:components/m:component',ns)], ['2','3'])
             manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
-            self.assertEqual([l['name'] for l in manifest['layers']], ['0','WHITE_PATTERN','BLACK_FILL'])
-            self.assertIn('STL_FILL', manifest['formats'])
+            self.assertEqual([l['name'] for l in manifest['layers']], ['0','WHITE_PATTERN'])
+            self.assertNotIn('STL_FILL', manifest['formats'])
+            self.assertFalse(list(folder.rglob('*_FILL.stl')))
             self.assertTrue(all((folder/f).is_file() for f in manifest['tags'][0]['print_files']))
 
     def test_fill_stl_reserves_tag(self):

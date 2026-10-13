@@ -82,10 +82,8 @@ def check_step(path, tag, settings, expected_shapes=None, title=None):
     root=roots.Value(1)
     assert label_name(root)==(title or f'TAG_{tag:08d}'),label_name(root)
     components=TDF_LabelSequence();tool.GetComponents_s(root,components)
-    assert components.Length()==(3 if settings.fill_voids else 2),components.Length()
+    assert components.Length()==2,components.Length()
     expected=dict(zip(('BLACK_BASE','WHITE_PATTERN'),print_shapes(tag,settings)))
-    if settings.fill_voids:
-        expected['BLACK_FILL']=expected['BLACK_BASE'].difference(expected['WHITE_PATTERN'])
     if expected_shapes is not None:
         expected=dict(zip(("BLACK_BASE","WHITE_PATTERN","BLACK_FILL"),expected_shapes))
     parts=[]
@@ -99,15 +97,22 @@ def check_step(path, tag, settings, expected_shapes=None, title=None):
         assert len(solids)==len(list(polygons(expected[name])))
         bottom=(settings.white_thickness if name=='BLACK_BASE' else 0) if settings.face_down else (0 if name=='BLACK_BASE' else settings.base_thickness)
         height=settings.base_thickness if name=='BLACK_BASE' else settings.white_thickness
+        expected_volume=expected[name].area*height
+        projection_shape=expected[name]
+        if name=='BLACK_BASE' and settings.fill_voids:
+            fill=expected[name].difference(expected['WHITE_PATTERN'])
+            expected_volume+=fill.area*settings.white_thickness
+            bottom=0; height=settings.base_thickness+settings.white_thickness
+            if not settings.face_down: projection_shape=fill
         bounds=Bnd_Box();BRepBndLib.Add_s(shape,bounds)
         low,high=bounds.CornerMin(),bounds.CornerMax()
         x0,y0,x1,y1=expected[name].bounds
         assert np.allclose([low.X(),low.Y(),low.Z(),high.X(),high.Y(),high.Z()],
                            [x0,y0,bottom,x1,y1,bottom+height],atol=1e-5)
         volume=GProp_GProps();BRepGProp.VolumeProperties_s(shape,volume)
-        assert np.isclose(volume.Mass(),expected[name].area*height,rtol=1e-8)
+        assert np.isclose(volume.Mass(),expected_volume,rtol=1e-8)
         projection=top_projection(shape,bottom+height)
-        delta=projection.symmetric_difference(expected[name]).area
+        delta=projection.symmetric_difference(projection_shape).area
         assert delta<1e-5,delta
         color=Quantity_Color()
         expected_rgb=[1,1,1] if name=='WHITE_PATTERN' else [0,0,0]

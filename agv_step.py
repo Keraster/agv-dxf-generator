@@ -57,12 +57,27 @@ def solid_part(geometry, bottom, height):
     return compound
 
 
+def label_solids(base, white, settings):
+    black=solid_part(base,part_bottom(0,settings),settings.base_thickness)
+    pattern=solid_part(white,part_bottom(1,settings),settings.white_thickness)
+    if settings.fill_voids:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+        filling=solid_part(base.difference(white),part_bottom(1,settings),settings.white_thickness)
+        from OCP.BOPAlgo import BOPAlgo_GlueShift
+        from OCP.collections import List_TopoDS_Shape
+        args=List_TopoDS_Shape(); args.Append(black)
+        tools=List_TopoDS_Shape(); tools.Append(filling)
+        operation=BRepAlgoAPI_Fuse(); operation.SetArguments(args); operation.SetTools(tools)
+        operation.SetGlue(BOPAlgo_GlueShift); operation.Build()
+        if not operation.IsDone(): raise UserError('Не удалось объединить заполнение с подложкой.')
+        operation.SimplifyResult(); black=operation.Shape()
+        if not BRepCheck_Analyzer(black).IsValid(): raise UserError('Некорректная геометрия подложки с заполнением.')
+    return black,pattern
+
+
 def export_step_file(path: Path, tag: int, settings):
     base,white=print_shapes(tag,settings)
-    shapes=(solid_part(base,part_bottom(0,settings),settings.base_thickness),
-            solid_part(white,part_bottom(1,settings),settings.white_thickness))
-    if settings.fill_voids:
-        shapes += (solid_part(base.difference(white), part_bottom(2,settings), settings.white_thickness),)
+    shapes=label_solids(base,white,settings)
     from agv_mount import part_specs, mount_solid
     if settings.container_mode: shapes += (mount_solid(settings),)
     export_step_assembly(path, f'TAG_{tag:08d}', shapes, part_specs(settings))
@@ -74,7 +89,7 @@ def export_step_assembly(path, title, shapes, specs=None):
     colors_tool=XCAFDoc_DocumentTool.ColorTool_s(document.Main())
     assembly=shapes_tool.NewShape()
     TDataStd_Name.Set_s(assembly,TCollection_ExtendedString(title))
-    specs=specs or [('BLACK_BASE','BLACK',(0.,0.,0.)),('WHITE_PATTERN','WHITE',(1.,1.,1.)),('BLACK_FILL','FILL',(0.,0.,0.))]
+    specs=specs or [('BLACK_BASE','BLACK',(0.,0.,0.)),('WHITE_PATTERN','WHITE',(1.,1.,1.))]
     for (name,_,rgb),shape in zip(specs,shapes):
         label=shapes_tool.AddShape(shape,False)
         TDataStd_Name.Set_s(label,TCollection_ExtendedString(name))

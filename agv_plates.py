@@ -55,10 +55,10 @@ def layout(tags, settings):
 
 def plate_shapes(placements, settings):
     from agv_3d import print_shapes
-    parts = [[] for _ in range(3 if settings.fill_voids else 2)]
+    parts = [[] for _ in range(2)]
     for placement in placements:
         base, white = print_shapes(placement.tag, settings)
-        shapes = (base, white, base.difference(white)) if settings.fill_voids else (base, white)
+        shapes = (base, white)
         for bucket, shape in zip(parts, shapes):
             bucket.extend(polygons(translate(shape, xoff=placement.x, yoff=placement.y)))
     return tuple(MultiPolygon(bucket) for bucket in parts)
@@ -93,7 +93,7 @@ def validate_layout(plates, tags, settings):
 
 def export_plate(folder, number, placements, settings, progress=None):
     from agv_3d import Mesh, create_meshes, write_3mf, write_stl, part_bottom
-    from agv_step import export_step_assembly, solid_part
+    from agv_step import export_step_assembly, label_solids
     from agv_mount import part_specs, mount_solid
     specs=part_specs(settings); formats=settings.formats
     stem=f'PLATE_{number:04d}'; files=[]
@@ -115,7 +115,7 @@ def export_plate(folder, number, placements, settings, progress=None):
     if 'STEP' in formats:
         if progress: progress()
         shapes=plate_shapes(placements,settings)
-        solids=tuple(solid_part(shape,part_bottom(i,settings),settings.base_thickness if i==0 else settings.white_thickness) for i,shape in enumerate(shapes))
+        solids=label_solids(*shapes,settings)
         if settings.container_mode:
             from OCP.gp import gp_Trsf, gp_Vec
             from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform

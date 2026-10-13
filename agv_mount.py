@@ -30,6 +30,5 @@ def mount_solid(settings):
 
 def part_specs(settings):
     specs=[('BLACK_BASE','BLACK',(0.,0.,0.)),('WHITE_PATTERN','WHITE',(1.,1.,1.))]
-    if settings.fill_voids: specs.append(('BLACK_FILL','FILL',(0.,0.,0.)))
     if settings.container_mode: specs.append(('MOUNT','MOUNT',(.95,.45,.12)))
     return specs

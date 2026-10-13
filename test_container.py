@@ -46,7 +46,7 @@ def read_parts(path):
 
 def check_container_files(folder,tag,s):
     scene=trimesh.load_scene(folder/'3MF'/f'TAG_{tag:08d}.3mf')
-    names={'BLACK_BASE','WHITE_PATTERN','MOUNT'} | ({'BLACK_FILL'} if s.fill_voids else set())
+    names={'BLACK_BASE','WHITE_PATTERN','MOUNT'}
     assert set(scene.geometry)==names
     total=s.base_thickness+s.white_thickness+10+s.mount_height
     assert np.allclose(scene.bounds,[[0,0,0],[100,100,total]])
@@ -58,7 +58,7 @@ def check_container_files(folder,tag,s):
         assert np.isclose(stl.volume,mesh.volume,rtol=1e-5)
     assert np.isclose(scene.geometry['MOUNT'].volume,100000+800*s.mount_height)
     image=Image.new('RGB',(1040,1040),'#8894a4'); draw=ImageDraw.Draw(image)
-    for name,color,z in [('BLACK_BASE','black',s.white_thickness),('WHITE_PATTERN','white',0)]+([('BLACK_FILL','black',0)] if s.fill_voids else []):
+    for name,color,z in [('BLACK_BASE','black',s.white_thickness),('WHITE_PATTERN','white',0)]+([('BLACK_BASE','black',0)] if s.fill_voids else []):
         mesh=scene.geometry[name]
         for tri in mesh.triangles[np.all(np.isclose(mesh.triangles[:,:,2],z),axis=1)]:
             draw.polygon([(20+x*10,20+y*10) for x,y,_ in tri],fill=color)
@@ -131,7 +131,7 @@ class ContainerTests(unittest.TestCase):
             folder=Path(result.folder); report=check_container_files(folder,519,s)
             self.assertEqual(report['decoded_codes'],16)
             plate=trimesh.load_scene(folder/'3MF/PLATE_0001.3mf')
-            self.assertEqual(set(plate.geometry),{'BLACK_BASE','WHITE_PATTERN','BLACK_FILL','MOUNT'})
+            self.assertEqual(set(plate.geometry),{'BLACK_BASE','WHITE_PATTERN','MOUNT'})
             self.assertTrue(np.allclose(plate.bounds,[[60,60,0],[160,160,46.2]]))
             parts=read_parts(folder/'STEP/PLATE_0001.step')
             self.assertAlmostEqual(parts['MOUNT']['volume'],128000,places=3)

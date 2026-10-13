@@ -22,7 +22,7 @@ class OrientationTests(unittest.TestCase):
             for i,(original,rotated) in enumerate(zip(a,b)):
                 rotated.validate()
                 self.assertAlmostEqual(original.volume,rotated.volume,places=6)
-                low,high=(.3,1.2) if i==0 else (0,.3)
+                low,high=((0,1.2) if filled else (.3,1.2)) if i==0 else (0,.3)
                 self.assertTrue(np.allclose([rotated.vertices[:,2].min(),rotated.vertices[:,2].max()],[low,high]))
             expected=scale(print_shapes(519,up)[1],xfact=1,yfact=-1,origin=(0,43.5))
             self.assertLess(expected.symmetric_difference(print_shapes(519,down)[1]).area,1e-8)

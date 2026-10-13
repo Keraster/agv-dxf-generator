@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -517,9 +517,6 @@ def create_dxf(tag: int, settings: LabelSettings):
     doc.layers.new(WHITE_LAYER, dxfattribs={"color": 7}).rgb = (255, 255, 255)
     msp = doc.modelspace()
     layers = [(BLACK_LAYER, base, (0, 0, 0)), (WHITE_LAYER, white, (255, 255, 255))]
-    if settings.fill_voids:
-        doc.layers.new("BLACK_FILL", dxfattribs={"color": 7}).rgb = (0, 0, 0)
-        layers.append(("BLACK_FILL", base.difference(white), (0, 0, 0)))
     for layer, shape, rgb in layers:
         for polygon in polygons(shape):
             rings = [polygon.exterior, *polygon.interiors]
@@ -640,16 +637,17 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 "manual_tags": manual_tags,
                 "plates": plates,
                 "selected_formats": list(settings.formats),
-                "formats": [k for k in settings.formats if k!='STL']+(['STL_BLACK','STL_WHITE']+(['STL_FILL'] if settings.fill_voids else [])+(['STL_MOUNT'] if settings.container_mode else []) if 'STL' in settings.formats else []),
+                "formats": [k for k in settings.formats if k!='STL']+(['STL_BLACK','STL_WHITE']+(['STL_MOUNT'] if settings.container_mode else []) if 'STL' in settings.formats else []),
                 "accounting_scope": 'container' if settings.container_mode else 'standard',
                 "mount": {'size':100,'plate_thickness':10,'rib_thickness':4,'inner_gap':settings.mount_gap,'rib_height':settings.mount_height,'part':'MOUNT'} if settings.container_mode else None,
                 "print_geometry": {"face_down": settings.print_face_down,
-                                   "base_z": [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.print_face_down else [0, settings.base_thickness],
+                                   "fill_integrated_into_base": settings.fill_voids,
+                                   "base_z": [0, settings.base_thickness+settings.white_thickness] if settings.fill_voids else [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.print_face_down else [0, settings.base_thickness],
                                    "white_z": [0, settings.white_thickness] if settings.print_face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness],
                                    "fill_z": ([0, settings.white_thickness] if settings.print_face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness]) if settings.fill_voids else None,
                                    "cutout_clearance_mm": 0.005} if settings.has_3d else None,
                 "layers": [{"name": BLACK_LAYER, "role": "black_base", "rgb": [0, 0, 0]},
-                           {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}] + ([{"name": "BLACK_FILL", "role": "black_fill", "rgb": [0, 0, 0]}] if settings.fill_voids else []),
+                           {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}],
                 "tags": [{"tag": tag, "filename": f"DXF/TAG_{tag:08d}.dxf" if 'DXF' in settings.formats else None, "payloads": payloads(tag),
                           "print_files": sorted(p.relative_to(staging).as_posix() for p in staging.rglob(f'TAG_{tag:08d}*') if p.suffix.lower() in ('.step','.3mf','.stl'))} for tag in plan.tags],
             }
