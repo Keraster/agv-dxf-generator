@@ -26,7 +26,7 @@ from agv_plates import layout as plate_layouts, capacity as plate_capacity, Plac
 from plate_ui import plate_dialog
 
 from agv_core import (
-    VERSION, MAX_TAG, LabelSettings, MapInfo, Plan, UserError, allocate,
+    VERSION, MAX_TAG, CONTAINER_DIR, LabelSettings, MapInfo, Plan, UserError, allocate,
     create_dxf, export_batch, issued_tags, payloads, read_map, vector_rectangles, layer_geometry, polygons,
     read_registry, parse_manual_tags, format_manual_tags, save_manual_tags, explicit_plan, release_issued_tags,
 )
@@ -83,7 +83,7 @@ class Preview(QWidget):
             p.drawText(self.rect().adjusted(20,20,-20,-20), Qt.AlignCenter | Qt.TextWordWrap,
                        "Загрузите карту или задайте номера\nдля предпросмотра метки")
             return
-        s = self.settings.size
+        s = self.settings.footprint
         side = min(self.width()-30, self.height()-30)
         scale = side / s
         left, top = (self.width()-side)/2, (self.height()-side)/2
@@ -185,6 +185,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.store = store
         self.saved_state = store.load() if store else {}
+        self.number_profiles=self.saved_state.get('number_profiles',{})
+        if not isinstance(self.number_profiles,dict): self.number_profiles={}
+        self.current_scope='standard'
         self.restoring = True
         self.map_path = map_path or self.saved_state.get("map", "")
         self.info: MapInfo | None = None
@@ -225,6 +228,11 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout(sidebar); side.setContentsMargins(0,0,4,0); side.setSpacing(12)
         scroll.setWidget(sidebar); main.addWidget(self.tabs)
         self.control_widgets = []
+        mode_group=QGroupBox('Тип метки'); mode_form=QVBoxLayout(mode_group)
+        self.container_mode=QCheckBox('Для тары — с креплением')
+        mode_form.addWidget(self.container_mode)
+        self.scope_hint=wrapped('Обычные метки: карта и текущий учёт.')
+        mode_form.addWidget(self.scope_hint); side.addWidget(mode_group); self.control_widgets.append(mode_group)
 
         group = QGroupBox("1. Карта"); form = QVBoxLayout(group); form.setSpacing(9)
         self.open_map_button = QPushButton("Открыть карту .jtd / .xml")
@@ -234,6 +242,7 @@ class MainWindow(QMainWindow):
         self.clear_map_button = QPushButton("Без карты"); self.clear_map_button.clicked.connect(self.clear_map)
         self.clear_map_button.setVisible(False); form.addWidget(self.clear_map_button)
         side.addWidget(group); self.control_widgets.append(group)
+        self.map_group=group
 
         group = QGroupBox("2. Новые номера"); form = QFormLayout(group); form.setVerticalSpacing(10)
         self.number_form=form
@@ -294,10 +303,16 @@ class MainWindow(QMainWindow):
         side.addWidget(group); self.control_widgets.append(group)
 
         group = QGroupBox("4. Сохранение"); form=QVBoxLayout(group); form.setSpacing(9)
-        self.export_3d = QCheckBox("DXF + STEP, 3MF и STL по частям")
+        self.export_3d = QCheckBox("Создавать 3D-файлы")
         self.export_3d.setChecked(True)
-        self.export_3d.setToolTip("На каждую метку: DXF, CAD-сборка STEP, сборка 3MF и отдельные STL чёрного / белого слоя. Если выключено — только DXF.")
+        self.export_3d.setToolTip("Включает выбранные ниже объёмные форматы. DXF выбирается независимо.")
         form.addWidget(self.export_3d)
+        self.format_checks={}; formats_row=QHBoxLayout()
+        for kind in ('DXF','STEP','3MF','STL'):
+            checkbox=QCheckBox(kind); checkbox.setChecked(True)
+            self.format_checks[kind]=checkbox; formats_row.addWidget(checkbox)
+            checkbox.toggled.connect(self.schedule_refresh)
+        form.addLayout(formats_row)
         default_output = Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))/"AGV Метки"/"Результаты"
         self.output = QLineEdit(self.saved_state.get("output", str(default_output))); self.output.setAccessibleName("Папка сохранения DXF")
         form.addWidget(self.output)
@@ -317,6 +332,14 @@ class MainWindow(QMainWindow):
         self.reset_defaults_button.setToolTip("Размер 87 × 87 мм, R6, база 0,9 мм, белый рисунок 0,3 мм. Учёт номеров и параметры принтера сохраняются.")
         presets_layout.addWidget(self.reset_defaults_button)
         geometry_layout.addWidget(presets); self.control_widgets.append(presets)
+        self.mount_group=QGroupBox('Крепление для тары'); mount_form=QFormLayout(self.mount_group)
+        self.mount_gap=QDoubleSpinBox(); self.mount_gap.setRange(.1,92); self.mount_gap.setDecimals(2); self.mount_gap.setValue(40)
+        self.mount_height=QDoubleSpinBox(); self.mount_height.setRange(.1,500); self.mount_height.setDecimals(2); self.mount_height.setValue(50)
+        mount_form.addRow('Просвет, мм',self.mount_gap); mount_form.addRow('Высота распорок, мм',self.mount_height)
+        mount_form.addRow(wrapped('Просвет — между внутренними поверхностями. Высота — от пластины крепления. Пластина 100 × 100 × 10 мм; распорки толщиной 4 мм. MOUNT — отдельный материал в слайсере. Рисунок всегда к столу.'))
+        from mount_ui import MountPreview
+        self.mount_preview=MountPreview(); mount_form.addRow(self.mount_preview)
+        geometry_layout.addWidget(self.mount_group); self.control_widgets.append(self.mount_group)
         geometry_layout.addWidget(geometry_group)
         geometry_layout.addWidget(wrapped("Основа 0,9 мм + рисунок 0,3 мм. Заполнение занимает пустоты рядом с рисунком и не увеличивает общую высоту."))
         geometry_layout.addStretch(1); geometry_scroll.setWidget(geometry_page)
@@ -407,7 +430,11 @@ class MainWindow(QMainWindow):
         self.manual.textChanged.connect(self.manual_changed)
         self.explicit_mode.toggled.connect(self.schedule_refresh)
         self.explicit_tags.textChanged.connect(self.schedule_refresh)
+        self.container_mode.toggled.connect(self.change_scope)
+        self.mount_gap.valueChanged.connect(self.schedule_refresh)
+        self.mount_height.valueChanged.connect(self.schedule_refresh)
         self.restore_state()
+        self.current_scope='container' if self.container_mode.isChecked() else 'standard'
         self.restoring = False
         if self.map_path:
             self.load_map(self.map_path)
@@ -432,6 +459,12 @@ class MainWindow(QMainWindow):
         for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down'):
             if type(geometry.get(name)) is bool:
                 getattr(self, name).setChecked(geometry[name])
+        self.container_mode.setChecked(geometry.get('container_mode') is True)
+        for name in ('mount_gap','mount_height'):
+            value=geometry.get(name); control=getattr(self,name)
+            if type(value) in (int,float) and control.minimum()<=value<=control.maximum(): control.setValue(value)
+        if isinstance(geometry.get('output_formats'),list):
+            for kind,checkbox in self.format_checks.items(): checkbox.setChecked(kind in geometry['output_formats'])
         for name in ('count', 'start'):
             value = data.get(name)
             control = getattr(self, name)
@@ -451,8 +484,10 @@ class MainWindow(QMainWindow):
         if self.workspace_missing():
             return
         try:
+            self.number_profiles[self.current_scope]=self.number_profile()
             self.store.save({'output': str(Path(self.output.text().strip()).resolve()), 'map': self.map_path,
-                             'workspace_initialized': (Path(self.output.text().strip())/'AGV_DXF_registry.json').is_file(),
+                             'accounting_path': str(self.accounting_folder()), 'number_profiles': self.number_profiles,
+                             'workspace_initialized': (self.accounting_folder()/'AGV_DXF_registry.json').is_file(),
                              'geometry': asdict(self.settings()), 'count': self.count.value(),
                              'start': self.start.value(), 'continue_numbers': self.continue_numbers.isChecked(),
                              'manual_drafts': self.manual_drafts,
@@ -463,9 +498,29 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage('Не удалось сохранить настройки. Проверьте доступ к папке профиля Windows.')
 
     def workspace_missing(self):
-        folder = self.output.text().strip()
+        folder = str(self.accounting_folder())
         return (self.saved_state.get('workspace_initialized') is True
-                and folder == self.saved_state.get('output') and not Path(folder).is_dir())
+                and folder == self.saved_state.get('accounting_path',self.saved_state.get('output')) and not Path(folder).is_dir())
+
+    def number_profile(self):
+        return {'count':self.count.value(),'start':self.start.value(),'text':self.explicit_tags.toPlainText(),'face_down':self.face_down.isChecked()}
+
+    def change_scope(self):
+        if self.restoring: return
+        self.number_profiles[self.current_scope]=self.number_profile()
+        self.current_scope='container' if self.container_mode.isChecked() else 'standard'
+        profile=self.number_profiles.get(self.current_scope,{})
+        if not isinstance(profile,dict): profile={}
+        self.count.setValue(profile.get('count',10) if type(profile.get('count',10)) is int else 10)
+        self.start.setValue(profile.get('start',1) if type(profile.get('start',1)) is int else 1)
+        self.explicit_tags.setPlainText(profile.get('text','') if isinstance(profile.get('text',''),str) else '')
+        self.explicit_mode.setChecked(False)
+        self.face_down.setChecked(self.container_mode.isChecked() or profile.get('face_down') is True)
+        self.refresh()
+
+    def accounting_folder(self):
+        root=Path(self.output.text().strip()).resolve()
+        return root/CONTAINER_DIR if self.container_mode.isChecked() else root
 
     def apply_preset(self, filled):
         defaults = LabelSettings(fill_voids=filled)
@@ -497,8 +552,8 @@ class MainWindow(QMainWindow):
 
     def layout_context(self):
         s=self.settings()
-        return {'tags': list(self.plan.tags), 'output': str(Path(self.output.text().strip()).resolve()),
-                'geometry': [s.size,s.bed_width,s.bed_depth,s.bed_margin,s.bed_gap,s.tags_per_plate]}
+        return {'tags': list(self.plan.tags), 'output': str(self.accounting_folder()),
+                'geometry': [s.footprint,s.bed_width,s.bed_depth,s.bed_margin,s.bed_gap,s.tags_per_plate]}
 
     def current_plates(self):
         s=self.settings()
@@ -515,7 +570,7 @@ class MainWindow(QMainWindow):
 
     def show_history(self):
         try:
-            history_dialog(self, self.output.text().strip()).exec()
+            history_dialog(self, self.accounting_folder()).exec()
         except (UserError, OSError) as exc:
             self.show_message(str(exc), True)
 
@@ -525,7 +580,7 @@ class MainWindow(QMainWindow):
             if self.store and self.store.blocked: raise UserError(self.store.warning)
             if self.workspace_missing(): raise UserError('Папка учёта недоступна.')
             if not self.output.text().strip(): raise UserError('Выберите папку сохранения.')
-            dialog=IssuedTagsDialog(self,self.output.text().strip()); dialog.exec()
+            dialog=IssuedTagsDialog(self,self.accounting_folder()); dialog.exec()
             if dialog.reprint_tags:
                 self.explicit_tags.setPlainText(format_manual_tags(dialog.reprint_tags))
                 self.explicit_mode.setChecked(True)
@@ -564,7 +619,7 @@ class MainWindow(QMainWindow):
                                                  'AGV-учёт-backup.json', 'JSON (*.json)')
         if filename:
             try:
-                backup_registry(self.output.text().strip(), filename)
+                backup_registry(self.accounting_folder(), filename)
                 self.show_message('Резервная копия учёта сохранена.')
             except (UserError, OSError) as exc:
                 self.show_message(str(exc), True)
@@ -581,7 +636,7 @@ class MainWindow(QMainWindow):
     def sync_manual_folder(self):
         if not self.output.text().strip():
             raise UserError("Выберите папку сохранения.")
-        folder = str(Path(self.output.text().strip()).resolve())
+        folder = str(self.accounting_folder())
         if folder != self.manual_folder:
             saved = read_registry(Path(folder))["manual_tags"]
             text = self.manual_drafts.get(folder, format_manual_tags(saved))
@@ -611,12 +666,23 @@ class MainWindow(QMainWindow):
         return LabelSettings(self.size.value(),self.code_size.value(),self.pitch.value(),
                              self.axes.isChecked(),self.frame.isChecked(),self.caption.isChecked(),self.fill.isChecked(),
                              self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked(),
-                             self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked(),self.tags_per_plate.value())
+                             self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked(),self.tags_per_plate.value(),
+                             self.container_mode.isChecked(),self.mount_gap.value(),self.mount_height.value(),
+                             tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())))
 
     def refresh(self):
         self.debounce.stop()
         if self.worker and self.worker.isRunning(): return
         self.plan=None
+        container=self.container_mode.isChecked()
+        info=None if container else self.info
+        self.map_group.setVisible(not container); self.mount_group.setVisible(container)
+        self.face_down.setEnabled(not container)
+        if container: self.face_down.setChecked(True)
+        self.face_down.setToolTip('Для тары рисунок всегда ориентирован к столу.' if container else 'Перевернуть объёмные модели рисунком вниз.')
+        self.scope_hint.setText('Тара: отдельный учёт в «Метки_тары». Карта и номера обычных меток не учитываются.' if container else 'Обычные метки: карта и текущий учёт.')
+        for kind,c in self.format_checks.items(): c.setEnabled(kind=='DXF' or self.export_3d.isChecked())
+        self.mount_preview.set_settings(self.settings())
         explicit=self.explicit_mode.isChecked()
         for control in (self.count,self.start,self.continue_numbers,self.free_numbers_hint):
             self.number_form.setRowVisible(control,not explicit)
@@ -636,20 +702,20 @@ class MainWindow(QMainWindow):
             saved_manual = set(read_registry(Path(folder))["manual_tags"])
             state = "сохранено" if manual == saved_manual else "сохранится при экспорте"
             self.manual_status.setText(f"Исключено вручную: {len(manual)} · {state}")
-            if self.import_error and not explicit:
+            if self.import_error and not explicit and not container:
                 raise UserError("Карта не загружена из-за ошибки. Выберите корректную карту или нажмите «Без карты».")
             if not self.output.text().strip(): raise UserError("Выберите папку сохранения.")
             reserved = issued_tags(folder, include_manual=False) | manual
-            self.stat_values[0].setText(str(len(self.info.tags)) if self.info else "—")
+            self.stat_values[0].setText(str(len(info.tags)) if info else "—")
             self.stat_values[2].setText(str(len(reserved)))
-            self.continue_numbers.setEnabled(self.info is not None and not explicit)
-            if self.info:
-                total=max(0,self.info.maximum-self.start.value()+1)-sum(self.start.value()<=n<=self.info.maximum for n in self.info.tags | reserved)
+            self.continue_numbers.setEnabled(info is not None and not explicit)
+            if info:
+                total=max(0,info.maximum-self.start.value()+1)-sum(self.start.value()<=n<=info.maximum for n in info.tags | reserved)
                 self.stat_values[1].setText(str(total))
             else:
                 self.stat_values[1].setText("—")
             settings=self.settings(); settings.validate()
-            self.plan=explicit_plan(self.explicit_tags.toPlainText()) if explicit else allocate(self.info,self.count.value(),self.start.value(),self.continue_numbers.isChecked(),reserved)
+            self.plan=explicit_plan(self.explicit_tags.toPlainText()) if explicit else allocate(info,self.count.value(),self.start.value(),self.continue_numbers.isChecked(),reserved)
             if settings.plate_layout:
                 columns, rows=plate_capacity(settings)
                 plates=self.current_plates()
@@ -658,25 +724,25 @@ class MainWindow(QMainWindow):
                 self.preview_plates_button.setEnabled(True)
             self.table.setRowCount(len(self.plan.tags))
             for row,tag in enumerate(self.plan.tags):
-                category="Нет на карте" if self.info and tag<=self.info.maximum else "Новый"
-                if explicit: category='Повтор' if tag in reserved or (self.info and tag in self.info.tags) else 'Указан вручную'
+                category="Нет на карте" if info and tag<=info.maximum else "Новый"
+                if explicit: category='Повтор' if tag in reserved or (info and tag in info.tags) else 'Указан вручную'
                 self.table.setItem(row,0,QTableWidgetItem(f"{tag:08d}"))
                 self.table.setItem(row,1,QTableWidgetItem(category))
             self.table.blockSignals(False); self.table.selectRow(0)
             self.generate_button.setEnabled(True)
-            formats = "DXF + STEP + 3D" if settings.export_3d else "DXF"
+            formats = " + ".join(settings.formats)
             self.generate_button.setText(f"Создать {len(self.plan.tags)} меток · {formats}")
             summary=f"К созданию: {len(self.plan.tags)} меток. "
             if explicit:
                 summary += 'Указанные TAG: проверка занятости отключена, повторы разрешены.'
-            elif self.info:
+            elif info:
                 summary += f"Из пропусков: {self.plan.gap_count}. После максимума: {self.plan.continuation_count}."
             else:
-                summary += "Последовательная нумерация без карты."
-            if self.info and self.info.duplicates:
-                summary += " Повторы TAG в карте учтены как занятые: " + ", ".join(map(str,self.info.duplicates[:5])) + "."
+                summary += "Отдельная нумерация тары." if container else "Последовательная нумерация без карты."
+            if info and info.duplicates:
+                summary += " Повторы TAG в карте учтены как занятые: " + ", ".join(map(str,info.duplicates[:5])) + "."
             if settings.plate_layout: summary += f" Сборок столов: {len(plates)}."
-            if settings.face_down: summary += " Печать рисунком к столу."
+            if settings.print_face_down: summary += " Печать рисунком к столу."
             self.show_message(summary)
         except Exception as e:
             self.plan=None; self.preview.set_label(None,self.settings()); self.preview_title.setText("Предпросмотр")
@@ -696,6 +762,8 @@ class MainWindow(QMainWindow):
             self.preview.set_label(tag,settings)
             self.preview_title.setText(f"TAG {tag:08d}")
             self.dimensions.setText(f"{settings.size:g} × {settings.size:g} мм · R{settings.corner_radius:g} · код {settings.code_size:g} мм\nЧёрный {settings.base_thickness:g} + белый {settings.white_thickness:g} = {settings.base_thickness+settings.white_thickness:g} мм")
+            if settings.container_mode:
+                self.dimensions.setText(f'100 × 100 мм · просвет {settings.mount_gap:g} мм · распорки {settings.mount_height:g} мм\nОбщая высота {settings.base_thickness+settings.white_thickness+10+settings.mount_height:g} мм · рисунком к столу')
 
     def browse_map(self):
         if self.worker and self.worker.isRunning(): return
@@ -713,7 +781,8 @@ class MainWindow(QMainWindow):
             self.map_label.setText("Карта не загружена: " + str(e)); self.show_message(str(e),True)
             self.clear_map_button.show()
             self.import_error=True
-            self.save_state()
+            if self.container_mode.isChecked(): self.refresh()
+            else: self.save_state()
             return
         self.import_error=False; self.info=info
         self.map_label.setText(f"{Path(filename).name}\n{info.node_count} узлов · TAG {min(info.tags)}–{info.maximum}")
@@ -738,7 +807,7 @@ class MainWindow(QMainWindow):
 
     def start_export(self):
         if self.worker and self.worker.isRunning(): return
-        if getattr(self,"import_error",False) and not self.explicit_mode.isChecked():
+        if getattr(self,"import_error",False) and not self.explicit_mode.isChecked() and not self.container_mode.isChecked():
             self.show_message("Исправьте загрузку карты или выберите «Без карты».",True); return
         self.refresh()
         if not self.plan: return
@@ -811,13 +880,16 @@ def main():
     parser.add_argument("--plate-layout", action="store_true")
     parser.add_argument("--tags-per-plate", type=int, default=0)
     parser.add_argument("--face-down", action="store_true")
+    parser.add_argument("--container", action="store_true")
+    parser.add_argument("--mount-gap", type=float, default=40)
+    parser.add_argument("--mount-height", type=float, default=50)
     parser.add_argument("--self-check",metavar="OUTPUT_FOLDER")
     args=parser.parse_args()
     if args.self_check:
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        check_settings=LabelSettings(fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate)
+        check_settings=LabelSettings(container_mode=args.container,mount_gap=args.mount_gap,mount_height=args.mount_height,fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate)
         check_plates=plate_layouts(plan.tags,check_settings) if args.plate_layout else None
         if check_plates:
             for plate in check_plates:
@@ -830,7 +902,7 @@ def main():
             audit.append({"file":file.name,"errors":len(doc.audit().errors),"units":doc.units,
                           "layers":sorted({e.dxf.layer for e in doc.modelspace()})})
         app=QApplication(sys.argv[:1]); app.setStyle("Fusion"); configure_fonts(app)
-        window=MainWindow(args.map); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
+        window=MainWindow(args.map); window.container_mode.setChecked(args.container); window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
         window.ensurePolished(); app.processEvents()
         screenshot_ok=window.grab().save(str(folder/"packaged-interface.png"))
         layer_previews=[]
@@ -885,6 +957,9 @@ def main():
             QMessageBox.critical(None, "AGV Метки", "Не удалось открыть папку настроек. Проверьте доступ к %APPDATA%/AGV-Metki.")
         return 0
     window=MainWindow(args.map, store=store)
+    if args.container:
+        window.container_mode.setChecked(True)
+        window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height)
     if args.fill_voids: window.fill_voids.setChecked(True)
     if args.plate_layout: window.plate_layout.setChecked(True)
     if args.face_down: window.face_down.setChecked(True)

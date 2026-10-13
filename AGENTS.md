@@ -11,3 +11,5 @@ Optional fill_voids adds BLACK_FILL in the white layer cutouts at the same heigh
 Product 2.0 uses SettingsStore in %APPDATA%/AGV-Metki; never migrate or reset user accounting silently. Test lifecycle changes with test_product. Installer AppId and default installation directory must remain stable across releases. Do not put user results in the installer payload.
 
 Product 2.1 adds optional plate_layout (bed_width/depth/margin/gap) and independent face_down. Preserve default-off plate mode and individual files. Validate both switches, layout bounds and underside barcode decoding with test_plates/test_orientation. Reset only label geometry and orientation, never numbering or printer area.
+
+Container mode uses an independent Метки_тары registry namespace, ignores maps, forces face down and has a 100 mm footprint. MOUNT is a separate component/material: plate 10 mm, ribs 4 mm, editable inner gap and rib height. Validate with test_container, including format selection and UI profile persistence.

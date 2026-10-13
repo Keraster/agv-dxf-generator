@@ -121,14 +121,14 @@ def print_shapes(tag: int, settings: LabelSettings):
     # Expand the cutouts by 5 microns to remove zero-width corner contacts.
     # This keeps the exterior of the white plate on the original outline.
     white = base.difference(base.difference(white).buffer(CLEARANCE, join_style="mitre"))
-    if settings.face_down:
-        base = scale(base, xfact=1, yfact=-1, origin=(0, settings.size/2))
-        white = scale(white, xfact=1, yfact=-1, origin=(0, settings.size/2))
+    if settings.print_face_down:
+        base = scale(base, xfact=1, yfact=-1, origin=(0, settings.footprint/2))
+        white = scale(white, xfact=1, yfact=-1, origin=(0, settings.footprint/2))
     return base, white
 
 
 def part_bottom(index, settings):
-    if settings.face_down:
+    if settings.print_face_down:
         return settings.white_thickness if index == 0 else 0
     return 0 if index == 0 else settings.base_thickness
 
@@ -139,6 +139,9 @@ def create_meshes(tag: int, settings: LabelSettings):
               extrude(white, part_bottom(1, settings), settings.white_thickness))
     if settings.fill_voids:
         meshes += (extrude(base.difference(white), part_bottom(2, settings), settings.white_thickness),)
+    if settings.container_mode:
+        from agv_mount import mount_mesh
+        meshes += (mount_mesh(settings),)
     return meshes
 
 
@@ -154,7 +157,7 @@ def write_stl(path: Path, mesh: Mesh, name: str):
         file.write(data.tobytes())
 
 
-def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None):
+def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=None):
     model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
     ET.SubElement(model, "metadata", name="Title").text = title or f"TAG {tag:08d}"
     ET.SubElement(model, "metadata", name="Application").text = "AGV DXF Generator"
@@ -162,8 +165,12 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None):
     materials = ET.SubElement(resources, "basematerials", id="1")
     ET.SubElement(materials, "base", name="Black", displaycolor="#000000FF")
     ET.SubElement(materials, "base", name="White", displaycolor="#FFFFFFFF")
-    for index, (name, mesh) in enumerate(zip(("BLACK_BASE", "WHITE_PATTERN", "BLACK_FILL"), meshes)):
-        obj = ET.SubElement(resources, "object", id=str(index+2), type="model", name=name, pid="1", pindex=str(index % 2))
+    specs=specs or [(n,"",(0,0,0)) for n in ("BLACK_BASE","WHITE_PATTERN","BLACK_FILL")]
+    if any(n=="MOUNT" for n,_,_ in specs):
+        ET.SubElement(materials,"base",name="Mount",displaycolor="#F2731FFF")
+    for index, ((name,_,_), mesh) in enumerate(zip(specs, meshes)):
+        material=2 if name=="MOUNT" else (1 if name=="WHITE_PATTERN" else 0)
+        obj = ET.SubElement(resources, "object", id=str(index+2), type="model", name=name, pid="1", pindex=str(material))
         element = ET.SubElement(obj, "mesh")
         vertices = ET.SubElement(element, "vertices")
         for x, y, z in mesh.vertices:
@@ -189,12 +196,14 @@ def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped:
         directory = folder / kind if grouped else folder
         directory.mkdir(parents=True, exist_ok=True)
         return directory / name
-    meshes = create_meshes(tag, settings)
-    stem = f"TAG_{tag:08d}"
-    write_stl(target("STL", stem+"_BLACK.stl"), meshes[0], "BLACK_BASE")
-    write_stl(target("STL", stem+"_WHITE.stl"), meshes[1], "WHITE_PATTERN")
-    if settings.fill_voids:
-        write_stl(target("STL", stem+"_FILL.stl"), meshes[2], "BLACK_FILL")
-    write_3mf(target("3MF", stem+".3mf"), tag, meshes)
-    from agv_step import export_step_file
-    export_step_file(target("STEP", stem+".step"), tag, settings)
+    from agv_mount import part_specs
+    specs=part_specs(settings); stem=f"TAG_{tag:08d}"; formats=settings.formats
+    if 'STL' in formats or '3MF' in formats:
+        meshes=create_meshes(tag,settings)
+        if 'STL' in formats:
+            for mesh,(name,suffix,_) in zip(meshes,specs):
+                write_stl(target('STL',stem+'_'+suffix+'.stl'),mesh,name)
+        if '3MF' in formats: write_3mf(target('3MF',stem+'.3mf'),tag,meshes,specs=specs)
+    if 'STEP' in formats:
+        from agv_step import export_step_file
+        export_step_file(target('STEP',stem+'.step'),tag,settings)

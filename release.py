@@ -27,8 +27,8 @@ def package(executable, destination):
         '<title>AGV Метки — руководство</title><style>body{font:17px/1.65 Segoe UI,sans-serif;max-width:850px;'
         'margin:40px auto;padding:0 24px;color:#17263c;background:#f4f6fa}h1,h2{line-height:1.2}h2{margin-top:36px}</style>'
         +HELP+'</html>', encoding='utf-8')
-    for filled, name in ((False, 'Два слоя'), (True, 'С заполнением')):
-        settings = LabelSettings(fill_voids=filled)
+    for filled, container, name in ((False, False, 'Два слоя'), (True, False, 'С заполнением'), (True, True, 'С креплением к таре')):
+        settings = LabelSettings(fill_voids=filled,container_mode=container)
         example = folder/'Примеры'/name
         (example/'DXF').mkdir(parents=True)
         create_dxf(519, settings).saveas(example/'DXF/TAG_00000519.dxf')

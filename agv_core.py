@@ -27,13 +27,14 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
 MAX_TAG = 99_999_999
 PREFIXES = ("36", "46", "56", "66", "35", "45", "55", "65", "34", "44", "54", "64", "33", "43", "53", "63")
 REGISTRY = "AGV_DXF_registry.json"
+CONTAINER_DIR = 'Метки_тары'
 
 
 class UserError(ValueError):
@@ -75,8 +76,37 @@ class LabelSettings:
     bed_gap: float = 5.0
     face_down: bool = False
     tags_per_plate: int = 0
+    container_mode: bool = False
+    mount_gap: float = 40.0
+    mount_height: float = 50.0
+    output_formats: tuple[str, ...] | None = None
+
+    @property
+    def footprint(self):
+        return 100.0 if self.container_mode else self.size
+
+    @property
+    def print_face_down(self):
+        return self.face_down or self.container_mode
+
+    @property
+    def formats(self):
+        return tuple(self.output_formats) if self.output_formats is not None else (('DXF','STEP','3MF','STL') if self.export_3d else ('DXF',))
+
+    @property
+    def has_3d(self):
+        return any(kind in self.formats for kind in ('STEP','3MF','STL'))
 
     def validate(self):
+        if not self.formats or len(set(self.formats)) != len(self.formats) or any(k not in ('DXF','STEP','3MF','STL') for k in self.formats):
+            raise UserError('Выберите хотя бы один формат: DXF, STEP, 3MF или STL.')
+        if self.container_mode:
+            if self.size > 100:
+                raise UserError('Поле рисунка для тары должно помещаться на креплении 100 × 100 мм.')
+            if not math.isfinite(self.mount_gap) or not .1 <= self.mount_gap <= 92:
+                raise UserError('Просвет между распорками: от 0,1 до 92 мм.')
+            if not math.isfinite(self.mount_height) or not .1 <= self.mount_height <= 500:
+                raise UserError('Высота распорок: от 0,1 до 500 мм.')
         for v in (self.size, self.code_size, self.pitch):
             if not math.isfinite(v) or v <= 0:
                 raise UserError("Размеры должны быть положительными числами.")
@@ -90,7 +120,7 @@ class LabelSettings:
             if not math.isfinite(thickness) or not 0.1 <= thickness <= 20:
                 raise UserError("Толщина каждого слоя должна быть от 0,1 до 20 мм.")
         if self.plate_layout:
-            if not self.export_3d:
+            if not self.has_3d:
                 raise UserError("Для размещения на столе включите экспорт STEP, 3MF и STL.")
             from agv_plates import capacity
             capacity(self)
@@ -214,8 +244,9 @@ def issued_tags(folder: str | Path, include_manual: bool = True) -> set[int]:
 def tag_files(folder):
     for file in folder.rglob('TAG_*.*'):
         relative=file.relative_to(folder)
+        if relative.parts[0] == CONTAINER_DIR: continue
         if not file.is_file() or any(p.startswith('.AGV_pending_') for p in relative.parts): continue
-        match=re.fullmatch(r'TAG_(\d{8})(?:_(?:BLACK|WHITE|FILL))?\.(?:dxf|step|stp|3mf|stl)',file.name,re.IGNORECASE)
+        match=re.fullmatch(r'TAG_(\d{8})(?:_(?:BLACK|WHITE|FILL|MOUNT))?\.(?:dxf|step|stp|3mf|stl)',file.name,re.IGNORECASE)
         if match: yield int(match[1]),relative.as_posix()
 
 
@@ -459,6 +490,11 @@ def layer_geometry(tag: int, settings: LabelSettings):
     if settings.caption:
         black.append(placed_text(f"TAG {tag:08d}", 2.8, s-max(3, settings.corner_radius),
                                  s-1.5, align="top_right", bold=True))
+    if settings.container_mode:
+        from shapely.affinity import translate
+        offset=(100-s)/2
+        base=box(0,0,100,100)
+        black=[translate(shape,xoff=offset,yoff=offset) for shape in black]
     white = base.difference(unary_union(black))
     if not white.is_valid or white.is_empty:
         raise UserError("Не удалось построить белый слой метки.")
@@ -501,7 +537,13 @@ def create_dxf(tag: int, settings: LabelSettings):
                 entity.set_xdata("AGV_DXF", [(1000, f"TAG {tag:08d}"), (1000, layer)])
     # Layer table order alone does not determine painting order in CAD.
     msp.set_redraw_order({e.dxf.handle: format(index, "X") for index, e in enumerate(msp, 1)})
-    doc.set_modelspace_vport(height=settings.size*1.15, center=(settings.size/2, settings.size/2))
+    if settings.container_mode:
+        doc.layers.new('MOUNT',dxfattribs={'color':30})
+        # Rear projection: separate outline layer, no fill over the QR face.
+        for y0,y1 in ((0,100),(50-settings.mount_gap/2-4,50-settings.mount_gap/2),
+                      (50+settings.mount_gap/2,50+settings.mount_gap/2+4)):
+            msp.add_lwpolyline([(0,y0),(100,y0),(100,y1),(0,y1)],close=True,dxfattribs={'layer':'MOUNT'})
+    doc.set_modelspace_vport(height=settings.footprint*1.15, center=(settings.footprint/2, settings.footprint/2))
     return doc
 
 
@@ -536,6 +578,7 @@ def folder_lock(folder: Path):
 def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                  info: MapInfo | None = None, progress: Callable | None = None, custom_plates=None, allow_repeats=False) -> ExportResult:
     settings.validate()
+    if settings.container_mode: info=None
     if not plan.tags or len(set(plan.tags)) != len(plan.tags):
         raise UserError("Список меток пуст или содержит повторы.")
     for tag in plan.tags:
@@ -552,6 +595,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
         if set(plan.tags) & info.tags:
             raise UserError("Список содержит занятые на карте номера. Пересчитайте номера.")
     folder = Path(folder).resolve()
+    if settings.container_mode: folder=folder/CONTAINER_DIR
     with folder_lock(folder):
         reserved_issued = issued_tags(folder, include_manual=False)
         manual_tags = read_registry(folder)["manual_tags"]
@@ -568,13 +612,14 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
         staging.mkdir()
         committed = False
         try:
-            (staging / "DXF").mkdir()
+            if 'DXF' in settings.formats: (staging / "DXF").mkdir()
             for index, tag in enumerate(plan.tags):
                 if progress:
                     progress(index, len(plan.tags), tag)
-                doc = create_dxf(tag, settings)
-                doc.saveas(staging / "DXF" / f"TAG_{tag:08d}.dxf")
-                if settings.export_3d:
+                if 'DXF' in settings.formats:
+                    doc = create_dxf(tag, settings)
+                    doc.saveas(staging / "DXF" / f"TAG_{tag:08d}.dxf")
+                if settings.has_3d:
                     from agv_3d import export_print_files
                     export_print_files(staging, tag, settings, grouped=True)
                 if progress:
@@ -594,22 +639,28 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 "numbering_mode": "explicit_allow_repeats" if allow_repeats else "free_tags",
                 "manual_tags": manual_tags,
                 "plates": plates,
-                "formats": (["DXF", "STEP", "3MF", "STL_BLACK", "STL_WHITE"] + (["STL_FILL"] if settings.fill_voids else [])) if settings.export_3d else ["DXF"],
-                "print_geometry": {"face_down": settings.face_down,
-                                   "base_z": [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.face_down else [0, settings.base_thickness],
-                                   "white_z": [0, settings.white_thickness] if settings.face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness],
-                                   "fill_z": ([0, settings.white_thickness] if settings.face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness]) if settings.fill_voids else None,
-                                   "cutout_clearance_mm": 0.005} if settings.export_3d else None,
+                "selected_formats": list(settings.formats),
+                "formats": [k for k in settings.formats if k!='STL']+(['STL_BLACK','STL_WHITE']+(['STL_FILL'] if settings.fill_voids else [])+(['STL_MOUNT'] if settings.container_mode else []) if 'STL' in settings.formats else []),
+                "accounting_scope": 'container' if settings.container_mode else 'standard',
+                "mount": {'size':100,'plate_thickness':10,'rib_thickness':4,'inner_gap':settings.mount_gap,'rib_height':settings.mount_height,'part':'MOUNT'} if settings.container_mode else None,
+                "print_geometry": {"face_down": settings.print_face_down,
+                                   "base_z": [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.print_face_down else [0, settings.base_thickness],
+                                   "white_z": [0, settings.white_thickness] if settings.print_face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness],
+                                   "fill_z": ([0, settings.white_thickness] if settings.print_face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness]) if settings.fill_voids else None,
+                                   "cutout_clearance_mm": 0.005} if settings.has_3d else None,
                 "layers": [{"name": BLACK_LAYER, "role": "black_base", "rgb": [0, 0, 0]},
                            {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}] + ([{"name": "BLACK_FILL", "role": "black_fill", "rgb": [0, 0, 0]}] if settings.fill_voids else []),
-                "tags": [{"tag": tag, "filename": f"DXF/TAG_{tag:08d}.dxf", "payloads": payloads(tag),
-                          "print_files": ([f"STEP/TAG_{tag:08d}.step", f"3MF/TAG_{tag:08d}.3mf", f"STL/TAG_{tag:08d}_BLACK.stl", f"STL/TAG_{tag:08d}_WHITE.stl"] + ([f"STL/TAG_{tag:08d}_FILL.stl"] if settings.fill_voids else [])) if settings.export_3d else []} for tag in plan.tags],
+                "tags": [{"tag": tag, "filename": f"DXF/TAG_{tag:08d}.dxf" if 'DXF' in settings.formats else None, "payloads": payloads(tag),
+                          "print_files": sorted(p.relative_to(staging).as_posix() for p in staging.rglob(f'TAG_{tag:08d}*') if p.suffix.lower() in ('.step','.3mf','.stl'))} for tag in plan.tags],
             }
             (staging / "manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
             (staging / "Список_меток.txt").write_text("\n".join(f"{n:08d}" for n in plan.tags)+"\n", encoding="utf-8-sig")
-            if settings.export_3d:
+            if settings.has_3d:
                 from agv_3d import PRINT_INSTRUCTIONS
                 (staging / "Печать.txt").write_text(PRINT_INSTRUCTIONS, encoding="utf-8-sig")
+                if settings.container_mode:
+                    with (staging/'Печать.txt').open('a',encoding='utf-8') as instructions:
+                        instructions.write('\nМетка тары: рисунок уже ориентирован к столу. MOUNT — отдельное крепление, назначьте ему материал в слайсере. Общая высота: '+str(settings.base_thickness+settings.white_thickness+10+settings.mount_height)+' мм.\n')
             os.replace(staging, destination)
             committed = True
             warning = ""
@@ -626,7 +677,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 finally:
                     if temp.exists(): temp.unlink()
             except OSError:
-                warning = "DXF созданы. Реестр не обновлён; номера учитываются по созданным файлам. Не переносите их из этой папки до обновления карты."
+                warning = "Файлы созданы. Реестр не обновлён; номера учитываются по созданным файлам. Не переносите их из этой папки до обновления учёта."
             return ExportResult(str(destination), plan.tags, warning)
         finally:
             if not committed and staging.is_dir() and staging.resolve().parent == folder and staging.name.startswith(".AGV_pending_"):

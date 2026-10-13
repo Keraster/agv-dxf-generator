@@ -38,7 +38,7 @@ class PlatePreview(QWidget):
         self.setFocus()
         x,y=self.point_mm(event.position())
         for i,p in reversed(list(enumerate(self.plates[self.index]))):
-            if p.x <= x <= p.x+self.settings.size and p.y <= y <= p.y+self.settings.size:
+            if p.x <= x <= p.x+self.settings.footprint and p.y <= y <= p.y+self.settings.footprint:
                 toggle=bool(event.modifiers() & Qt.ControlModifier)
                 self.selected.emit(i,toggle)
                 if not toggle:
@@ -49,8 +49,8 @@ class PlatePreview(QWidget):
         if self.drag_offset is None: return
         x,y=self.point_mm(event.position()); dx,dy=self.drag_offset
         s=self.settings; m=s.bed_margin
-        self.moved.emit(round(max(m,min(x-dx,s.bed_width-m-s.size)),2),
-                        round(max(m,min(y-dy,s.bed_depth-m-s.size)),2))
+        self.moved.emit(round(max(m,min(x-dx,s.bed_width-m-s.footprint)),2),
+                        round(max(m,min(y-dy,s.bed_depth-m-s.footprint)),2))
 
     def mouseReleaseEvent(self, event):
         if self.drag_offset is not None:
@@ -76,9 +76,10 @@ class PlatePreview(QWidget):
         m=s.bed_margin
         p.drawRect(QRectF(left+m*scale,top+m*scale,(s.bed_width-2*m)*scale,(s.bed_depth-2*m)*scale))
         for i,part in enumerate(self.plates[self.index]):
-            rect=QRectF(left+part.x*scale,top+(s.bed_depth-part.y-s.size)*scale,s.size*scale,s.size*scale)
+            rect=QRectF(left+part.x*scale,top+(s.bed_depth-part.y-s.footprint)*scale,s.footprint*scale,s.footprint*scale)
             p.setPen(QPen(QColor('#2458c8'),3 if i in self.selections else 1)); p.setBrush(QColor('#cddfff' if i in self.selections else '#e8efff'))
-            p.drawRoundedRect(rect,s.corner_radius*scale,s.corner_radius*scale)
+            radius=0 if s.container_mode else s.corner_radius*scale
+            p.drawRoundedRect(rect,radius,radius)
             p.setPen(QColor('#17263c'))
             p.drawText(rect,Qt.AlignCenter, f'TAG\n{part.tag:08d}')
 
@@ -243,8 +244,8 @@ class PlateEditor(QDialog):
         before=self.snapshot(); plate=self.plates[self.preview.index]; selected=self.preview.selections
         if clamp:
             s=self.settings; parts=[plate[i] for i in selected]
-            dx=max(s.bed_margin-min(p.x for p in parts),min(dx,s.bed_width-s.bed_margin-s.size-max(p.x for p in parts)))
-            dy=max(s.bed_margin-min(p.y for p in parts),min(dy,s.bed_depth-s.bed_margin-s.size-max(p.y for p in parts)))
+            dx=max(s.bed_margin-min(p.x for p in parts),min(dx,s.bed_width-s.bed_margin-s.footprint-max(p.x for p in parts)))
+            dy=max(s.bed_margin-min(p.y for p in parts),min(dy,s.bed_depth-s.bed_margin-s.footprint-max(p.y for p in parts)))
         for i in selected:
             p=plate[i]; plate[i]=Placement(p.tag,round(p.x+dx,6),round(p.y+dy,6))
         self.sync_selection()
@@ -263,7 +264,7 @@ class PlateEditor(QDialog):
         xmin=min(p.x for p in parts); xmax=max(p.x for p in parts)
         ymin=min(p.y for p in parts); ymax=max(p.y for p in parts)
         if mode=='bed_center':
-            self.translate_selected((s.bed_width-s.size-xmin-xmax)/2,(s.bed_depth-s.size-ymin-ymax)/2); return
+            self.translate_selected((s.bed_width-s.footprint-xmin-xmax)/2,(s.bed_depth-s.footprint-ymin-ymax)/2); return
         if mode.startswith('distribute'):
             if len(indices)<3:
                 self.summary.setText('Для равных интервалов выделите не менее трёх меток.'); return
@@ -275,7 +276,7 @@ class PlateEditor(QDialog):
                 plate[i]=Placement(p.tag,value if axis=='x' else p.x,value if axis=='y' else p.y)
         else:
             if len(indices)==1:
-                xmin=ymin=s.bed_margin; xmax=s.bed_width-s.bed_margin-s.size; ymax=s.bed_depth-s.bed_margin-s.size
+                xmin=ymin=s.bed_margin; xmax=s.bed_width-s.bed_margin-s.footprint; ymax=s.bed_depth-s.bed_margin-s.footprint
             for i in indices:
                 p=plate[i]
                 x={'left':xmin,'right':xmax,'center_x':(xmin+xmax)/2}.get(mode,p.x)

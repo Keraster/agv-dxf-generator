@@ -63,19 +63,22 @@ def export_step_file(path: Path, tag: int, settings):
             solid_part(white,part_bottom(1,settings),settings.white_thickness))
     if settings.fill_voids:
         shapes += (solid_part(base.difference(white), part_bottom(2,settings), settings.white_thickness),)
-    export_step_assembly(path, f'TAG_{tag:08d}', shapes)
+    from agv_mount import part_specs, mount_solid
+    if settings.container_mode: shapes += (mount_solid(settings),)
+    export_step_assembly(path, f'TAG_{tag:08d}', shapes, part_specs(settings))
 
 
-def export_step_assembly(path, title, shapes):
+def export_step_assembly(path, title, shapes, specs=None):
     document=TDocStd_Document(TCollection_ExtendedString('XmlXCAF'))
     shapes_tool=XCAFDoc_DocumentTool.ShapeTool_s(document.Main())
     colors_tool=XCAFDoc_DocumentTool.ColorTool_s(document.Main())
     assembly=shapes_tool.NewShape()
     TDataStd_Name.Set_s(assembly,TCollection_ExtendedString(title))
-    for name,shape,value in zip(('BLACK_BASE','WHITE_PATTERN','BLACK_FILL'),shapes,(0.,1.,0.)):
+    specs=specs or [('BLACK_BASE','BLACK',(0.,0.,0.)),('WHITE_PATTERN','WHITE',(1.,1.,1.)),('BLACK_FILL','FILL',(0.,0.,0.))]
+    for (name,_,rgb),shape in zip(specs,shapes):
         label=shapes_tool.AddShape(shape,False)
         TDataStd_Name.Set_s(label,TCollection_ExtendedString(name))
-        colors_tool.SetColor(label,Quantity_Color(value,value,value,Quantity_TOC_RGB),XCAFDoc_ColorGen)
+        colors_tool.SetColor(label,Quantity_Color(*rgb,Quantity_TOC_RGB),XCAFDoc_ColorGen)
         instance=shapes_tool.AddComponent(assembly,label,TopLoc_Location())
         TDataStd_Name.Set_s(instance,TCollection_ExtendedString(name))
     shapes_tool.UpdateAssemblies()

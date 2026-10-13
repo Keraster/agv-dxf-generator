@@ -25,8 +25,8 @@ def capacity(settings):
         raise UserError('Ширина и глубина стола должны быть от 20 до 2000 мм.')
     if not 0 <= settings.bed_margin <= 500 or not .1 <= settings.bed_gap <= 100:
         raise UserError('Отступ от края: 0–500 мм; зазор между метками: 0,1–100 мм.')
-    columns = floor((settings.bed_width-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.size+settings.bed_gap))
-    rows = floor((settings.bed_depth-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.size+settings.bed_gap))
+    columns = floor((settings.bed_width-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.footprint+settings.bed_gap))
+    rows = floor((settings.bed_depth-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.footprint+settings.bed_gap))
     if columns < 1 or rows < 1:
         raise UserError('Метка не помещается на стол с заданным отступом. Измените размеры стола, отступ или размер метки.')
     if type(settings.tags_per_plate) is not int or not 0 <= settings.tags_per_plate <= 5000:
@@ -42,13 +42,13 @@ def layout(tags, settings):
     for start in range(0, len(tags), count):
         group = tags[start:start+count]
         used_rows = ceil(len(group)/columns)
-        y0 = (settings.bed_depth-(used_rows*settings.size+(used_rows-1)*settings.bed_gap))/2
+        y0 = (settings.bed_depth-(used_rows*settings.footprint+(used_rows-1)*settings.bed_gap))/2
         plate = []
         for r in range(used_rows):
             row_tags = group[r*columns:(r+1)*columns]
-            x0 = (settings.bed_width-(len(row_tags)*settings.size+(len(row_tags)-1)*settings.bed_gap))/2
+            x0 = (settings.bed_width-(len(row_tags)*settings.footprint+(len(row_tags)-1)*settings.bed_gap))/2
             for c, tag in enumerate(row_tags):
-                plate.append(Placement(tag, x0+c*(settings.size+settings.bed_gap), y0+r*(settings.size+settings.bed_gap)))
+                plate.append(Placement(tag, x0+c*(settings.footprint+settings.bed_gap), y0+r*(settings.footprint+settings.bed_gap)))
         result.append(plate)
     return result
 
@@ -80,10 +80,10 @@ def validate_layout(plates, tags, settings):
                 raise UserError(f'Стол {number}: координаты должны быть конечными числами.')
             m = settings.bed_margin
             if (p.x < m-1e-7 or p.y < m-1e-7 or
-                    p.x+settings.size > settings.bed_width-m+1e-7 or
-                    p.y+settings.size > settings.bed_depth-m+1e-7):
+                    p.x+settings.footprint > settings.bed_width-m+1e-7 or
+                    p.y+settings.footprint > settings.bed_depth-m+1e-7):
                 raise UserError(f'Стол {number}: TAG {p.tag:08d} выходит за рабочую область с отступом.')
-            shape = box(p.x, p.y, p.x+settings.size, p.y+settings.size)
+            shape = box(p.x, p.y, p.x+settings.footprint, p.y+settings.footprint)
             for other, other_tag in shapes:
                 if shape.distance(other) < settings.bed_gap-1e-7:
                     raise UserError(f'Стол {number}: между TAG {other_tag:08d} и TAG {p.tag:08d} нужен зазор {settings.bed_gap:g} мм.')
@@ -94,25 +94,39 @@ def validate_layout(plates, tags, settings):
 def export_plate(folder, number, placements, settings, progress=None):
     from agv_3d import Mesh, create_meshes, write_3mf, write_stl, part_bottom
     from agv_step import export_step_assembly, solid_part
-    vertices = [[] for _ in range(3 if settings.fill_voids else 2)]
-    faces = [[] for _ in vertices]; offsets = [0]*len(vertices)
-    for placement in placements:
+    from agv_mount import part_specs, mount_solid
+    specs=part_specs(settings); formats=settings.formats
+    stem=f'PLATE_{number:04d}'; files=[]
+    for kind in ('3MF','STL','STEP'):
+        if kind in formats: (folder/kind).mkdir(exist_ok=True)
+    if '3MF' in formats or 'STL' in formats:
+        vertices=[[] for _ in specs]; faces=[[] for _ in specs]; offsets=[0]*len(specs)
+        for placement in placements:
+            if progress: progress()
+            for i,mesh in enumerate(create_meshes(placement.tag,settings)):
+                vertices[i].append(mesh.vertices+np.array([placement.x,placement.y,0]))
+                faces[i].append(mesh.faces+offsets[i]); offsets[i]+=len(mesh.vertices)
+        meshes=tuple(Mesh(np.vstack(v),np.vstack(f)) for v,f in zip(vertices,faces))
+        if '3MF' in formats:
+            file=f'3MF/{stem}.3mf'; write_3mf(folder/file,0,meshes,title=stem,specs=specs); files.append(file)
+        if 'STL' in formats:
+            for mesh,(name,suffix,_) in zip(meshes,specs):
+                file=f'STL/{stem}_{suffix}.stl'; write_stl(folder/file,mesh,name); files.append(file)
+    if 'STEP' in formats:
         if progress: progress()
-        for i, mesh in enumerate(create_meshes(placement.tag, settings)):
-            vertices[i].append(mesh.vertices + np.array([placement.x, placement.y, 0]))
-            faces[i].append(mesh.faces+offsets[i]); offsets[i] += len(mesh.vertices)
-    meshes = tuple(Mesh(np.vstack(v), np.vstack(f)) for v,f in zip(vertices,faces))
-    stem=f'PLATE_{number:04d}'
-    for kind in ('3MF','STL','STEP'): (folder/kind).mkdir(exist_ok=True)
-    files=[f'3MF/{stem}.3mf', f'STEP/{stem}.step']
-    write_3mf(folder/files[0], 0, meshes, title=stem)
-    for mesh, suffix, name in zip(meshes, ('BLACK','WHITE','FILL'), ('BLACK_BASE','WHITE_PATTERN','BLACK_FILL')):
-        file=f'STL/{stem}_{suffix}.stl'; write_stl(folder/file, mesh, name); files.append(file)
+        shapes=plate_shapes(placements,settings)
+        solids=tuple(solid_part(shape,part_bottom(i,settings),settings.base_thickness if i==0 else settings.white_thickness) for i,shape in enumerate(shapes))
+        if settings.container_mode:
+            from OCP.gp import gp_Trsf, gp_Vec
+            from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+            from OCP.BRep import BRep_Builder
+            from OCP.TopoDS import TopoDS_Compound
+            compound=TopoDS_Compound(); builder=BRep_Builder(); builder.MakeCompound(compound)
+            mount=mount_solid(settings)
+            for p in placements:
+                transform=gp_Trsf(); transform.SetTranslation(gp_Vec(p.x,p.y,0))
+                builder.Add(compound,BRepBuilderAPI_Transform(mount,transform,True).Shape())
+            solids += (compound,)
+        file=f'STEP/{stem}.step'; export_step_assembly(folder/file,stem,solids,specs); files.append(file)
     if progress: progress()
-    shapes=plate_shapes(placements, settings)
-    solids=tuple(solid_part(shape, part_bottom(i, settings),
-                            settings.base_thickness if i==0 else settings.white_thickness)
-                 for i,shape in enumerate(shapes))
-    export_step_assembly(folder/files[1], stem, solids)
-    if progress: progress()
-    return {'number': number, 'placements': [asdict(p) for p in placements], 'files': files}
+    return {'number':number,'placements':[asdict(p) for p in placements],'files':files}
