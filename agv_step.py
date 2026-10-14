@@ -60,6 +60,8 @@ def solid_part(geometry, bottom, height):
 def label_solids(base, white, settings):
     black=solid_part(base,part_bottom(0,settings),settings.base_thickness)
     pattern=solid_part(white,part_bottom(1,settings),settings.white_thickness)
+    if settings.without_base:
+        return solid_part(base.difference(white),0,settings.white_thickness),pattern
     if settings.fill_voids:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
         filling=solid_part(base.difference(white),part_bottom(1,settings),settings.white_thickness)

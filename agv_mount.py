@@ -8,10 +8,10 @@ from shapely.ops import unary_union
 
 
 def mount_profile(settings):
-    z=settings.base_thickness+settings.white_thickness
+    z=settings.qr_thickness; t=settings.mount_thickness
     a=50-settings.mount_gap/2; b=50+settings.mount_gap/2
-    return unary_union([box(0,z,100,z+10),box(a-4,z+10,a,z+10+settings.mount_height),
-                        box(b,z+10,b+4,z+10+settings.mount_height)])
+    return unary_union([box(0,z,100,z+t),box(a-4,z+t,a,z+t+settings.mount_height),
+                        box(b,z+t,b+4,z+t+settings.mount_height)])
 
 
 def mount_mesh(settings):
@@ -29,6 +29,6 @@ def mount_solid(settings):
 
 
 def part_specs(settings):
-    specs=[('BLACK_BASE','BLACK',(0.,0.,0.)),('WHITE_PATTERN','WHITE',(1.,1.,1.))]
+    specs=[('BLACK_PATTERN' if settings.without_base else 'BLACK_BASE','BLACK',(0.,0.,0.)),('WHITE_PATTERN','WHITE',(1.,1.,1.))]
     if settings.container_mode: specs.append(('MOUNT','MOUNT',(.95,.45,.12)))
     return specs

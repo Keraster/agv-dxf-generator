@@ -13,7 +13,7 @@ class MountPreview(QWidget):
 
     def paintEvent(self,event):
         if self.settings is None: return
-        s=self.settings; total=s.base_thickness+s.white_thickness+10+s.mount_height
+        s=self.settings; total=s.total_height
         p=QPainter(self); p.setRenderHint(QPainter.Antialiasing)
         scale=min((self.width()-24)/100,(self.height()-48)/total)
         left=(self.width()-100*scale)/2; bottom=self.height()-28

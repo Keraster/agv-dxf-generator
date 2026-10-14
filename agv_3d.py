@@ -155,7 +155,9 @@ def create_meshes(tag: int, settings: LabelSettings):
     base, white = print_shapes(tag, settings)
     meshes = (extrude(base, part_bottom(0, settings), settings.base_thickness),
               extrude(white, part_bottom(1, settings), settings.white_thickness))
-    if settings.fill_voids:
+    if settings.without_base:
+        meshes = (extrude(base.difference(white),0,settings.white_thickness),meshes[1])
+    elif settings.fill_voids:
         meshes = (filled_base_mesh(base,white,settings),meshes[1])
     if settings.container_mode:
         from agv_mount import mount_mesh

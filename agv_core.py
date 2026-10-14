@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.5.1"
+VERSION = "2.6.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -81,6 +81,21 @@ class LabelSettings:
     mount_height: float = 50.0
     output_formats: tuple[str, ...] | None = None
 
+    mount_thickness: float = 10.0
+    container_no_base: bool = False
+
+    @property
+    def without_base(self):
+        return self.container_mode and self.container_no_base
+
+    @property
+    def qr_thickness(self):
+        return self.white_thickness + (0 if self.without_base else self.base_thickness)
+
+    @property
+    def total_height(self):
+        return self.qr_thickness + (self.mount_thickness+self.mount_height if self.container_mode else 0)
+
     @property
     def footprint(self):
         return 100.0 if self.container_mode else self.size
@@ -101,6 +116,8 @@ class LabelSettings:
         if not self.formats or len(set(self.formats)) != len(self.formats) or any(k not in ('DXF','STEP','3MF','STL') for k in self.formats):
             raise UserError('Выберите хотя бы один формат: DXF, STEP, 3MF или STL.')
         if self.container_mode:
+            if not math.isfinite(self.mount_thickness) or not .1 <= self.mount_thickness <= 100:
+                raise UserError('Толщина пластины крепления: от 0,1 до 100 мм.')
             if self.size > 100:
                 raise UserError('Поле рисунка для тары должно помещаться на креплении 100 × 100 мм.')
             if not math.isfinite(self.mount_gap) or not .1 <= self.mount_gap <= 92:
@@ -516,7 +533,7 @@ def create_dxf(tag: int, settings: LabelSettings):
     doc.layers.get(BLACK_LAYER).rgb = (0, 0, 0)
     doc.layers.new(WHITE_LAYER, dxfattribs={"color": 7}).rgb = (255, 255, 255)
     msp = doc.modelspace()
-    layers = [(BLACK_LAYER, base, (0, 0, 0)), (WHITE_LAYER, white, (255, 255, 255))]
+    layers = [(BLACK_LAYER, base.difference(white) if settings.without_base else base, (0, 0, 0)), (WHITE_LAYER, white, (255, 255, 255))]
     for layer, shape, rgb in layers:
         for polygon in polygons(shape):
             rings = [polygon.exterior, *polygon.interiors]
@@ -639,14 +656,16 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 "selected_formats": list(settings.formats),
                 "formats": [k for k in settings.formats if k!='STL']+(['STL_BLACK','STL_WHITE']+(['STL_MOUNT'] if settings.container_mode else []) if 'STL' in settings.formats else []),
                 "accounting_scope": 'container' if settings.container_mode else 'standard',
-                "mount": {'size':100,'plate_thickness':10,'rib_thickness':4,'inner_gap':settings.mount_gap,'rib_height':settings.mount_height,'part':'MOUNT'} if settings.container_mode else None,
+                "mount": {'size':100,'plate_thickness':settings.mount_thickness,'rib_thickness':4,'inner_gap':settings.mount_gap,'rib_height':settings.mount_height,'part':'MOUNT'} if settings.container_mode else None,
                 "print_geometry": {"face_down": settings.print_face_down,
-                                   "fill_integrated_into_base": settings.fill_voids,
-                                   "base_z": [0, settings.base_thickness+settings.white_thickness] if settings.fill_voids else [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.print_face_down else [0, settings.base_thickness],
+                                   "fill_integrated_into_base": settings.fill_voids and not settings.without_base,
+                                   "without_black_base": settings.without_base,
+                                   "black_pattern_z": [0,settings.white_thickness] if settings.without_base else None,
+                                   "base_z": None if settings.without_base else [0, settings.base_thickness+settings.white_thickness] if settings.fill_voids else [settings.white_thickness, settings.white_thickness+settings.base_thickness] if settings.print_face_down else [0, settings.base_thickness],
                                    "white_z": [0, settings.white_thickness] if settings.print_face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness],
                                    "fill_z": ([0, settings.white_thickness] if settings.print_face_down else [settings.base_thickness, settings.base_thickness+settings.white_thickness]) if settings.fill_voids else None,
                                    "cutout_clearance_mm": 0.005} if settings.has_3d else None,
-                "layers": [{"name": BLACK_LAYER, "role": "black_base", "rgb": [0, 0, 0]},
+                "layers": [{"name": BLACK_LAYER, "role": "black_pattern" if settings.without_base else "black_base", "rgb": [0, 0, 0]},
                            {"name": WHITE_LAYER, "role": "white_overlay", "rgb": [255, 255, 255]}],
                 "tags": [{"tag": tag, "filename": f"DXF/TAG_{tag:08d}.dxf" if 'DXF' in settings.formats else None, "payloads": payloads(tag),
                           "print_files": sorted(p.relative_to(staging).as_posix() for p in staging.rglob(f'TAG_{tag:08d}*') if p.suffix.lower() in ('.step','.3mf','.stl'))} for tag in plan.tags],
@@ -658,7 +677,8 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 (staging / "Печать.txt").write_text(PRINT_INSTRUCTIONS, encoding="utf-8-sig")
                 if settings.container_mode:
                     with (staging/'Печать.txt').open('a',encoding='utf-8') as instructions:
-                        instructions.write('\nМетка тары: рисунок уже ориентирован к столу. MOUNT — отдельное крепление, назначьте ему материал в слайсере. Общая высота: '+str(settings.base_thickness+settings.white_thickness+10+settings.mount_height)+' мм.\n')
+                        if settings.without_base: instructions.write('\nБез чёрной подложки: BLACK_PATTERN и WHITE_PATTERN имеют одинаковую толщину '+str(settings.white_thickness)+' мм и непосредственно примыкают к MOUNT.\n')
+                        instructions.write('\nМетка тары: рисунок уже ориентирован к столу. MOUNT — отдельное крепление, назначьте ему материал в слайсере. Общая высота: '+str(settings.total_height)+' мм.\n')
             os.replace(staging, destination)
             committed = True
             warning = ""

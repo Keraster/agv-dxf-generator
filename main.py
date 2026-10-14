@@ -93,7 +93,7 @@ class Preview(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         layers = []
         if self.layer_mode in (0, 1):
-            layers.append((base, Qt.black))
+            layers.append((base.difference(white) if self.settings.without_base else base, Qt.black))
         if self.layer_mode in (0, 2):
             layers.append((white, Qt.white))
         if self.settings.fill_voids and self.layer_mode in (0, 3):
@@ -286,7 +286,7 @@ class MainWindow(QMainWindow):
         self.frame.setChecked(False)
         form.addRow(checks)
         self.fill_voids = QCheckBox("Заполнить пустоты чёрной подложкой")
-        self.fill_voids.setToolTip("Заполнение вырезов до высоты белого рисунка объединено с чёрной подложкой в одно тело. Общая толщина не меняется.")
+        self.fill_voids.setToolTip("Заполнение кодов, осей, X, Y и всей подписи TAG до высоты белого рисунка объединено с чёрной подложкой в одно тело. Общая толщина не меняется.")
         form.addRow(self.fill_voids)
         geometry_group=group; self.control_widgets.append(group)
 
@@ -335,8 +335,12 @@ class MainWindow(QMainWindow):
         self.mount_group=QGroupBox('Крепление для тары'); mount_form=QFormLayout(self.mount_group)
         self.mount_gap=QDoubleSpinBox(); self.mount_gap.setRange(.1,92); self.mount_gap.setDecimals(2); self.mount_gap.setValue(40)
         self.mount_height=QDoubleSpinBox(); self.mount_height.setRange(.1,500); self.mount_height.setDecimals(2); self.mount_height.setValue(50)
+        self.mount_thickness=QDoubleSpinBox(); self.mount_thickness.setRange(.1,100); self.mount_thickness.setDecimals(2); self.mount_thickness.setValue(10)
+        self.container_no_base=QCheckBox('Без чёрной подложки под рисунком')
+        self.container_no_base.setToolTip('Чёрные коды, оси, X, Y и TAG остаются рядом с белым рисунком и крепятся непосредственно к пластине MOUNT.')
+        mount_form.addRow('Толщина пластины, мм',self.mount_thickness); mount_form.addRow(self.container_no_base)
         mount_form.addRow('Просвет, мм',self.mount_gap); mount_form.addRow('Высота распорок, мм',self.mount_height)
-        mount_form.addRow(wrapped('Просвет — между внутренними поверхностями. Высота — от пластины крепления. Пластина 100 × 100 × 10 мм; распорки толщиной 4 мм. MOUNT — отдельный материал в слайсере. Рисунок всегда к столу.'))
+        mount_form.addRow(wrapped('Просвет — между внутренними поверхностями. Высота — от пластины крепления. Пластина 100 × 100 мм с редактируемой толщиной; распорки толщиной 4 мм. MOUNT — отдельный материал в слайсере. Рисунок всегда к столу.'))
         from mount_ui import MountPreview
         self.mount_preview=MountPreview(); mount_form.addRow(self.mount_preview)
         geometry_layout.addWidget(self.mount_group); self.control_widgets.append(self.mount_group)
@@ -433,6 +437,8 @@ class MainWindow(QMainWindow):
         self.container_mode.toggled.connect(self.change_scope)
         self.mount_gap.valueChanged.connect(self.schedule_refresh)
         self.mount_height.valueChanged.connect(self.schedule_refresh)
+        self.mount_thickness.valueChanged.connect(self.schedule_refresh)
+        self.container_no_base.toggled.connect(self.schedule_refresh)
         self.restore_state()
         self.current_scope='container' if self.container_mode.isChecked() else 'standard'
         self.restoring = False
@@ -460,7 +466,8 @@ class MainWindow(QMainWindow):
             if type(geometry.get(name)) is bool:
                 getattr(self, name).setChecked(geometry[name])
         self.container_mode.setChecked(geometry.get('container_mode') is True)
-        for name in ('mount_gap','mount_height'):
+        self.container_no_base.setChecked(geometry.get('container_no_base') is True)
+        for name in ('mount_gap','mount_height','mount_thickness'):
             value=geometry.get(name); control=getattr(self,name)
             if type(value) in (int,float) and control.minimum()<=value<=control.maximum(): control.setValue(value)
         if isinstance(geometry.get('output_formats'),list):
@@ -668,7 +675,7 @@ class MainWindow(QMainWindow):
                              self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked(),
                              self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked(),self.tags_per_plate.value(),
                              self.container_mode.isChecked(),self.mount_gap.value(),self.mount_height.value(),
-                             tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())))
+                             tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())),self.mount_thickness.value(),self.container_no_base.isChecked())
 
     def refresh(self):
         self.debounce.stop()
@@ -677,6 +684,8 @@ class MainWindow(QMainWindow):
         container=self.container_mode.isChecked()
         info=None if container else self.info
         self.map_group.setVisible(not container); self.mount_group.setVisible(container)
+        self.base_thickness.setEnabled(not (container and self.container_no_base.isChecked()))
+        self.fill_voids.setEnabled(not (container and self.container_no_base.isChecked()))
         self.face_down.setEnabled(not container)
         if container: self.face_down.setChecked(True)
         self.face_down.setToolTip('Для тары рисунок всегда ориентирован к столу.' if container else 'Перевернуть объёмные модели рисунком вниз.')
@@ -763,7 +772,7 @@ class MainWindow(QMainWindow):
             self.preview_title.setText(f"TAG {tag:08d}")
             self.dimensions.setText(f"{settings.size:g} × {settings.size:g} мм · R{settings.corner_radius:g} · код {settings.code_size:g} мм\nЧёрный {settings.base_thickness:g} + белый {settings.white_thickness:g} = {settings.base_thickness+settings.white_thickness:g} мм")
             if settings.container_mode:
-                self.dimensions.setText(f'100 × 100 мм · просвет {settings.mount_gap:g} мм · распорки {settings.mount_height:g} мм\nОбщая высота {settings.base_thickness+settings.white_thickness+10+settings.mount_height:g} мм · рисунком к столу')
+                self.dimensions.setText(f'100 × 100 мм · просвет {settings.mount_gap:g} мм · распорки {settings.mount_height:g} мм\nОбщая высота {settings.total_height:g} мм · рисунком к столу')
 
     def browse_map(self):
         if self.worker and self.worker.isRunning(): return
@@ -880,6 +889,8 @@ def main():
     parser.add_argument("--plate-layout", action="store_true")
     parser.add_argument("--tags-per-plate", type=int, default=0)
     parser.add_argument("--face-down", action="store_true")
+    parser.add_argument("--mount-thickness", type=float, default=10)
+    parser.add_argument("--no-black-base", action="store_true")
     parser.add_argument("--container", action="store_true")
     parser.add_argument("--mount-gap", type=float, default=40)
     parser.add_argument("--mount-height", type=float, default=50)
@@ -889,7 +900,7 @@ def main():
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        check_settings=LabelSettings(container_mode=args.container,mount_gap=args.mount_gap,mount_height=args.mount_height,fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate)
+        check_settings=LabelSettings(mount_thickness=args.mount_thickness,container_no_base=args.no_black_base,container_mode=args.container,mount_gap=args.mount_gap,mount_height=args.mount_height,fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate)
         check_plates=plate_layouts(plan.tags,check_settings) if args.plate_layout else None
         if check_plates:
             for plate in check_plates:
@@ -902,7 +913,7 @@ def main():
             audit.append({"file":file.name,"errors":len(doc.audit().errors),"units":doc.units,
                           "layers":sorted({e.dxf.layer for e in doc.modelspace()})})
         app=QApplication(sys.argv[:1]); app.setStyle("Fusion"); configure_fonts(app)
-        window=MainWindow(args.map); window.container_mode.setChecked(args.container); window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
+        window=MainWindow(args.map); window.container_mode.setChecked(args.container); window.mount_thickness.setValue(args.mount_thickness); window.container_no_base.setChecked(args.no_black_base); window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
         window.ensurePolished(); app.processEvents()
         screenshot_ok=window.grab().save(str(folder/"packaged-interface.png"))
         layer_previews=[]
@@ -959,6 +970,7 @@ def main():
     window=MainWindow(args.map, store=store)
     if args.container:
         window.container_mode.setChecked(True)
+        window.mount_thickness.setValue(args.mount_thickness); window.container_no_base.setChecked(args.no_black_base)
         window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height)
     if args.fill_voids: window.fill_voids.setChecked(True)
     if args.plate_layout: window.plate_layout.setChecked(True)
