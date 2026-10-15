@@ -34,8 +34,8 @@
   "before_layer_change_gcode": "",
   "best_object_pos": "0.3,0.5",
   "bottom_color_penetration_layers": "5",
-  "bottom_shell_layers": "7",
-  "bottom_shell_thickness": "0",
+  "bottom_shell_layers": "3",
+  "bottom_shell_thickness": "0.8",
   "bottom_surface_density": "100%",
   "bottom_surface_pattern": "monotonic",
   "bridge_angle": "0",
@@ -986,11 +986,11 @@
   "inner_wall_jerk": "9",
   "inner_wall_line_width": "0.45",
   "inner_wall_speed": [
-    "80",
-    "80",
-    "80",
-    "80",
-    "80"
+    "160",
+    "160",
+    "160",
+    "160",
+    "160"
   ],
   "interface_shells": "0",
   "interlocking_beam": "0",
@@ -1021,7 +1021,7 @@
   "ironing_type": "no ironing",
   "is_infill_first": "0",
   "layer_change_gcode": ";======== H2D Pro 20250725 layer_change ========\n; layer num/total_layer_count: {layer_num+1}/[total_layer_count]\n; update layer progress\nM73 L{layer_num+1}\nM991 S0 P{layer_num} ;notify layer change\n",
-  "layer_height": "0.1",
+  "layer_height": "0.28",
   "line_width": "0.42",
   "locked_skeleton_infill_pattern": "zigzag",
   "locked_skin_infill_pattern": "crosszag",
@@ -1334,11 +1334,11 @@
   "outer_wall_jerk": "9",
   "outer_wall_line_width": "0.42",
   "outer_wall_speed": [
-    "40",
-    "40",
-    "40",
-    "40",
-    "40"
+    "80",
+    "80",
+    "80",
+    "80",
+    "80"
   ],
   "overhang_1_4_speed": [
     "60",
@@ -1446,7 +1446,7 @@
   "print_flow_ratio": "1",
   "print_in_clockwise": "0",
   "print_sequence": "by layer",
-  "print_settings_id": "AGV Labels - H2D Pro 0.4 - Fine",
+  "print_settings_id": "AGV Labels - H2D Pro 0.4 - Balanced",
   "printable_area": [
     "0x0",
     "350x0",
@@ -1798,7 +1798,7 @@
   "top_area_threshold": "200%",
   "top_color_penetration_layers": "7",
   "top_one_wall_type": "all top",
-  "top_shell_layers": "9",
+  "top_shell_layers": "3",
   "top_shell_thickness": "0.8",
   "top_solid_infill_flow_ratio": [
     "1",

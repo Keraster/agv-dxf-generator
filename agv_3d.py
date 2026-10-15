@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import struct
 import json
+import math
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -16,7 +17,7 @@ from agv_core import LabelSettings, UserError, layer_geometry, polygons
 
 CLEARANCE = 0.005
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne, слой 0,1 мм.
+PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne: первый слой 0,1 мм, рисунок до 0,2 мм, основа и крепление до 0,28 мм.
 Стол Textured PEI, Generic PLA. Выберите фактические катушки.
 Рисунок — 100% заполнение, MOUNT — материал 3, 15% gyroid, 3 периметра.
 Для плотных сборок проверьте место башни очистки и границы печати.
@@ -230,6 +231,8 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
             for key in ('sparse_infill_density','skin_infill_density','skeleton_infill_density'):
                 meta(part, key, '100%')
             meta(part, 'sparse_infill_pattern', 'zig-zag')
+            meta(part, 'outer_wall_speed', '40,40,40,40,40')
+            meta(part, 'inner_wall_speed', '80,80,80,80,80')
     plate = ET.SubElement(config, 'plate')
     meta(plate, 'plater_id', 1)
     meta(plate, 'plater_name', title or f'TAG_{tag:08d}')
@@ -244,6 +247,33 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
         bounds = np.vstack([m.vertices for m in meshes])
         if bounds[:,0].max() < 240:
             profile['wipe_tower_x'] = ['245']
+    # Align layer boundaries with the colour interface and overall height.
+    ranges = ET.Element('objects')
+    range_object = ET.SubElement(ranges, 'object', id='1')
+    for (name, _, _), mesh in zip(specs, meshes):
+        if name == 'WHITE_PATTERN':
+            low, high = mesh.vertices[:,2].min(), mesh.vertices[:,2].max()
+            layer_range = ET.SubElement(range_object, 'range', min_z=f'{low:.9f}', max_z=f'{high:.9f}')
+            height = (high-low) / max(1, math.ceil((high-low)/.1 - 1e-8))
+            if low < 1e-8:
+                remaining = high - .1
+                if remaining >= .08:
+                    height = remaining / max(1, math.ceil(remaining/.2 - 1e-8))
+                elif remaining > 1e-8:
+                    profile['initial_layer_print_height'] = f'{high:.6f}'
+            ET.SubElement(layer_range, 'option', opt_key='layer_height').text = f'{height:.6f}'
+            if low > 1e-8:
+                if low < .18:
+                    profile['initial_layer_print_height'] = f'{low:.6f}'
+                else:
+                    base_range = ET.SubElement(range_object, 'range', min_z='0', max_z=f'{low:.9f}')
+                    height = (low-.1)/max(1,math.ceil((low-.1)/.28-1e-8))
+                    ET.SubElement(base_range, 'option', opt_key='layer_height').text=f'{height:.6f}'
+            top = max(m.vertices[:,2].max() for m in meshes)
+            if top-high > 1e-8:
+                bulk_range = ET.SubElement(range_object, 'range', min_z=f'{high:.9f}', max_z=f'{top:.9f}')
+                height=(top-high)/max(1,math.ceil((top-high)/.28-1e-8))
+                ET.SubElement(bulk_range, 'option', opt_key='layer_height').text=f'{height:.6f}'
     profile = json.dumps(profile, ensure_ascii=False, indent=2).encode('utf-8')
     content_types = b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'
     relationships = b'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'
@@ -253,6 +283,7 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
         archive.writestr("3D/3dmodel.model", ET.tostring(model, encoding="utf-8", xml_declaration=True))
         archive.writestr('Metadata/project_settings.config', profile)
         archive.writestr('Metadata/model_settings.config', ET.tostring(config, encoding='utf-8', xml_declaration=True))
+        archive.writestr('Metadata/layer_config_ranges.xml', ET.tostring(ranges, encoding='utf-8', xml_declaration=True))
 
 
 def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped: bool = False):

@@ -25,7 +25,12 @@ class ProfileTests(unittest.TestCase):
                     profile=json.loads(z.read('Metadata/project_settings.config'))
                     config=ET.fromstring(z.read('Metadata/model_settings.config'))
                     self.assertEqual(profile['wall_generator'],'arachne')
-                    self.assertEqual(profile['layer_height'],'0.1')
+                    self.assertEqual(profile['layer_height'],'0.28')
+                    ranges=ET.fromstring(z.read('Metadata/layer_config_ranges.xml'))
+                    interval=ranges.find('object/range')
+                    self.assertAlmostEqual(float(interval.find('option').text),.2 if container else .1)
+                    self.assertAlmostEqual(float(interval.get('min_z')),0 if container else .9)
+                    self.assertAlmostEqual(float(interval.get('max_z')),.3 if container else 1.2)
                     self.assertEqual(profile['printer_settings_id'],'Bambu Lab H2D Pro 0.4 nozzle')
                     self.assertFalse(any('password' in k or 'api_key' in k for k in profile))
                     parts=[{m.get('key'):m.get('value') for m in p} for p in config.findall('object/part')]
@@ -47,10 +52,11 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual([p['name'] for p in parts],['BLACK_PATTERN','WHITE_PATTERN','MOUNT'])
                 self.assertEqual([p['extruder'] for p in parts],['1','2','3'])
                 lines=z.read('Metadata/plate_1.gcode').decode().splitlines()
-            x=y=z=0.; tool=-1; width=.42; feature='';paths=[]
+            x=y=z=0.; tool=-1; width=.42; feature='';paths=[];layer_samples=[]
             for line in lines:
                 if line.startswith('; Z_HEIGHT:'):z=float(line.split(':')[1])
                 if line.startswith('; LINE_WIDTH:'):width=float(line.split(':')[1])
+                if line.startswith('; LAYER_HEIGHT:'):layer_samples.append((z,float(line.split(':')[1])))
                 if line.startswith('; FEATURE:'):feature=line.split(':')[1].strip()
                 if re.fullmatch(r'T\d+',line):tool=int(line[1:])
                 if not re.match(r'G[0123] ',line):continue
@@ -59,6 +65,8 @@ class ProfileTests(unittest.TestCase):
                 if z==.1 and tool==0 and a.get('E',0)>0 and (nx,ny)!=(x,y) and feature!='Custom':
                     paths.append(LineString([(x,y),(nx,ny)]).buffer(width/2))
                 x,y=nx,ny
+            self.assertTrue(any(z>.5 and .25<=h<=.280001 for z,h in layer_samples))
+            self.assertTrue(all(h<=.200001 for z,h in layer_samples if 0<z<=.3))
             black=unary_union(paths)
             for region in (box(115,159.9,185,160.1),box(149.9,125,150.1,195)):
                 self.assertGreater(black.intersection(region).area/region.area,.99)

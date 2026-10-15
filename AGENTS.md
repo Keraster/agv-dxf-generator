@@ -19,3 +19,5 @@ Container-only without_base replaces BLACK_BASE with BLACK_PATTERN at the same t
 Typography settings: tag_stroke/xy_stroke change full stroke width in mm, axis_width is full line width. Positive X/Y arrowheads are filled; negative arrowheads keep outlines. Verify readability, fill topology and round-trip with test_typography.
 
 3MF includes a Bambu H2D Pro 0.4 / Generic PLA project profile, explicit part materials and 100% pattern infill. Individual build items are centered at (150,160); plate placements stay unchanged. Keep the stock-derived profile free of user/device credentials. Run test_print_profile, including native Bambu CLI slicing when available, after profile or 3MF metadata changes. Do not claim physical print validation from toolpath tests.
+
+3MF quality ranges preserve 0.1 mm face-up detail and use up to 0.2 mm face-down colour layers after a 0.1 mm first layer; bulk uses 0.28 mm. Pattern speeds 40/80, bulk 80/160, PLA volumetric limit unchanged. Verify range bounds, thin first-layer axes and actual sliced layer heights.
