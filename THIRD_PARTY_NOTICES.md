@@ -42,3 +42,5 @@ Build component versions:
 STEP export: OCP 8.0.1.0.0 (Apache-2.0), Open CASCADE 8.0.1 (LGPL-2.1 with OCCT exception).
 Sources: https://github.com/CadQuery/OCP and https://github.com/Open-Cascade-SAS/OCCT/tree/V8_0_1 .
 The corresponding license texts are in licenses/OCP-OCCT.
+
+Bambu Studio H2D Pro / Generic PLA profile data derived from bundled system profiles in Bambu Studio 02.08.02.61 (AGPL-3.0). Source: https://github.com/bambulab/BambuStudio/tree/master/resources/profiles/BBL . Modified for label quality and material assignment; no user project data included. License: licenses/BambuStudio/LICENSE.txt.

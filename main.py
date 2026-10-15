@@ -326,7 +326,7 @@ class MainWindow(QMainWindow):
         self.output = QLineEdit(self.saved_state.get("output", str(default_output))); self.output.setAccessibleName("Папка сохранения DXF")
         form.addWidget(self.output)
         button=QPushButton("Выбрать папку…"); button.clicked.connect(self.browse_output); form.addWidget(button)
-        form.addWidget(wrapped("Партия → папки DXF, STEP, 3MF и STL. Используйте ту же папку результатов для сохранения учёта номеров."))
+        form.addWidget(wrapped("3MF — готовый проект H2D Pro / 0,4 мм: Arachne, слой 0,1 мм, Generic PLA. Открывайте как проект и выберите катушки. Партия → папки DXF, STEP, 3MF и STL. Используйте ту же папку результатов для сохранения учёта номеров."))
         side.addWidget(group); self.control_widgets.append(group)
         geometry_scroll = QScrollArea(); geometry_scroll.setWidgetResizable(True)
         geometry_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)

@@ -1,0 +1,66 @@
+"""Read-back and real Bambu CLI slicing of the exported project."""
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from shapely.geometry import LineString, box
+from shapely.ops import unary_union
+from agv_core import LabelSettings
+from agv_3d import export_print_files
+from agv_plates import export_plate, layout
+
+BAMBU = Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'Bambu Studio/bambu-studio.exe'
+
+class ProfileTests(unittest.TestCase):
+    def test_project_materials_and_quality(self):
+        with tempfile.TemporaryDirectory() as td:
+            for container in (False, True):
+                export_print_files(Path(td),519,LabelSettings(container_mode=container,container_no_base=container,output_formats=('3MF',)))
+                with zipfile.ZipFile(Path(td)/'TAG_00000519.3mf') as z:
+                    profile=json.loads(z.read('Metadata/project_settings.config'))
+                    config=ET.fromstring(z.read('Metadata/model_settings.config'))
+                    self.assertEqual(profile['wall_generator'],'arachne')
+                    self.assertEqual(profile['layer_height'],'0.1')
+                    self.assertEqual(profile['printer_settings_id'],'Bambu Lab H2D Pro 0.4 nozzle')
+                    self.assertFalse(any('password' in k or 'api_key' in k for k in profile))
+                    parts=[{m.get('key'):m.get('value') for m in p} for p in config.findall('object/part')]
+                    self.assertEqual([p['extruder'] for p in parts],['1','2','3'] if container else ['1','2'])
+                    self.assertTrue(all(p['sparse_infill_density']=='100%' for p in parts[:2]))
+                    if container:self.assertNotIn('sparse_infill_density',parts[2])
+
+    @unittest.skipUnless(BAMBU.is_file(),'Bambu Studio CLI is not installed')
+    def test_real_slicing_preserves_thin_axes_and_materials(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=Path(td)
+            s=LabelSettings(container_mode=True,container_no_base=True,mount_height=5,mount_thickness=3,white_thickness=.3,axis_width=.2,output_formats=('3MF',))
+            export_print_files(folder,519,s)
+            result=subprocess.run([str(BAMBU),'--slice','1','--outputdir',td,'--export-3mf','sliced.3mf',str(folder/'TAG_00000519.3mf')],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),timeout=120)
+            self.assertEqual(result.returncode,0,(folder/'result.json').read_text())
+            with zipfile.ZipFile(folder/'sliced.3mf') as z:
+                config=ET.fromstring(z.read('Metadata/model_settings.config'))
+                parts=[{m.get('key'):m.get('value') for m in p} for p in config.findall('object/part')]
+                self.assertEqual([p['name'] for p in parts],['BLACK_PATTERN','WHITE_PATTERN','MOUNT'])
+                self.assertEqual([p['extruder'] for p in parts],['1','2','3'])
+                lines=z.read('Metadata/plate_1.gcode').decode().splitlines()
+            x=y=z=0.; tool=-1; width=.42; feature='';paths=[]
+            for line in lines:
+                if line.startswith('; Z_HEIGHT:'):z=float(line.split(':')[1])
+                if line.startswith('; LINE_WIDTH:'):width=float(line.split(':')[1])
+                if line.startswith('; FEATURE:'):feature=line.split(':')[1].strip()
+                if re.fullmatch(r'T\d+',line):tool=int(line[1:])
+                if not re.match(r'G[0123] ',line):continue
+                a={k:float(v) for k,v in re.findall(r'([XYE])(-?[\d.]+)',line)}
+                nx,ny=a.get('X',x),a.get('Y',y)
+                if z==.1 and tool==0 and a.get('E',0)>0 and (nx,ny)!=(x,y) and feature!='Custom':
+                    paths.append(LineString([(x,y),(nx,ny)]).buffer(width/2))
+                x,y=nx,ny
+            black=unary_union(paths)
+            for region in (box(115,159.9,185,160.1),box(149.9,125,150.1,195)):
+                self.assertGreater(black.intersection(region).area/region.area,.99)
+
+if __name__=='__main__':unittest.main()

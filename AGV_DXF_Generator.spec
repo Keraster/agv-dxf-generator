@@ -17,6 +17,7 @@ from PyInstaller.utils.hooks import collect_all, collect_delvewheel_libs_directo
 
 datas, binaries, hiddenimports = collect_all('zxingcpp')
 datas += [(str(Path(SPECPATH)/'assets/app.ico'), 'assets')]
+datas += [(str(Path(SPECPATH)/'assets/h2d_pro_04.json'), 'assets')]
 # OCP's native extension uses the hashed OCCT DLLs in its wheel's sibling folder.
 datas, binaries = collect_delvewheel_libs_directory(
     'OCP', libdir_name='cadquery_ocp_novtk.libs', datas=datas, binaries=binaries)

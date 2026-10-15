@@ -37,7 +37,8 @@ def check_saved_parts(folder, tag, settings):
     stl_folder=folder/'STL' if (folder/'STL').is_dir() else folder
     scene=trimesh.load_scene(mesh_folder/(stem+'.3mf'))
     assert set(scene.geometry)=={'BLACK_BASE','WHITE_PATTERN'}
-    assert np.allclose(scene.bounds, [[0,0,0],[settings.size,settings.size,settings.base_thickness+settings.white_thickness]])
+    offset=np.array([150-settings.size/2,160-settings.size/2,0])
+    assert np.allclose(scene.bounds-offset, [[0,0,0],[settings.size,settings.size,settings.base_thickness+settings.white_thickness]])
     shapes=print_shapes(tag,settings)
     parts=[('BLACK_BASE','BLACK'),('WHITE_PATTERN','WHITE')]
     reports=[]

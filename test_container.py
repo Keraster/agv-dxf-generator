@@ -49,7 +49,7 @@ def check_container_files(folder,tag,s):
     names={'BLACK_BASE','WHITE_PATTERN','MOUNT'}
     assert set(scene.geometry)==names
     total=s.base_thickness+s.white_thickness+10+s.mount_height
-    assert np.allclose(scene.bounds,[[0,0,0],[100,100,total]])
+    assert np.allclose(scene.bounds-np.array([100,110,0]),[[0,0,0],[100,100,total]])
     for name,mesh in scene.geometry.items():
         assert mesh.is_watertight and mesh.is_winding_consistent
         suffix={'BLACK_BASE':'BLACK','WHITE_PATTERN':'WHITE','BLACK_FILL':'FILL','MOUNT':'MOUNT'}[name]

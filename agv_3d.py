@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import struct
+import json
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -15,7 +16,12 @@ from agv_core import LabelSettings, UserError, layer_geometry, polygons
 
 CLEARANCE = 0.005
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-PRINT_INSTRUCTIONS = """На каждый TAG: DXF, STEP, 3MF и отдельные STL для каждой части.
+PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne, слой 0,1 мм.
+Стол Textured PEI, Generic PLA. Выберите фактические катушки.
+Рисунок — 100% заполнение, MOUNT — материал 3, 15% gyroid, 3 периметра.
+Для плотных сборок проверьте место башни очистки и границы печати.
+Профиль качества требует проверки первого отпечатка на вашем пластике.
+На каждый TAG: DXF, STEP, 3MF и отдельные STL для каждой части.
 
 При включённом заполнении вырезы рисунка объединены с BLACK_BASE.
 Это одно замкнутое чёрное тело без внутренней границы между базой и заполнением.
@@ -180,7 +186,10 @@ def write_stl(path: Path, mesh: Mesh, name: str):
 def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=None):
     model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
     ET.SubElement(model, "metadata", name="Title").text = title or f"TAG {tag:08d}"
-    ET.SubElement(model, "metadata", name="Application").text = "AGV DXF Generator"
+    # Bambu uses the Application prefix to enable its project/part metadata.
+    ET.SubElement(model, "metadata", name="Application").text = "BambuStudio-02.08.02.61"
+    ET.SubElement(model, "metadata", name="BambuStudio:3mfVersion").text = "1"
+    ET.SubElement(model, "metadata", name="AGV:Generator").text = "AGV Метки"
     resources = ET.SubElement(model, "resources")
     materials = ET.SubElement(resources, "basematerials", id="1")
     ET.SubElement(materials, "base", name="Black", displaycolor="#000000FF")
@@ -202,13 +211,48 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
     components = ET.SubElement(assembly, "components")
     for oid in map(str, range(2, len(meshes)+2)):
         ET.SubElement(components, "component", objectid=oid)
-    ET.SubElement(ET.SubElement(model, "build"), "item", objectid=str(len(meshes)+2))
+    item = ET.SubElement(ET.SubElement(model, "build"), "item", objectid=str(len(meshes)+2))
+    if title is None:
+        bounds = np.vstack([m.vertices for m in meshes])
+        cx, cy = (bounds.min(axis=0)+bounds.max(axis=0))[:2]/2
+        item.set('transform', f'1 0 0 0 1 0 0 0 1 {150-cx:.9f} {160-cy:.9f} 0')
+    config = ET.Element('config')
+    obj = ET.SubElement(config, 'object', id=str(len(meshes)+2))
+    def meta(parent, key, value):
+        ET.SubElement(parent, 'metadata', key=key, value=str(value))
+    meta(obj, 'name', title or f'TAG_{tag:08d}')
+    meta(obj, 'extruder', 1)
+    for index, (name, _, _) in enumerate(specs):
+        part = ET.SubElement(obj, 'part', id=str(index+2), subtype='normal_part')
+        meta(part, 'name', name)
+        meta(part, 'extruder', 3 if name=='MOUNT' else (2 if name=='WHITE_PATTERN' else 1))
+        if name != 'MOUNT':
+            for key in ('sparse_infill_density','skin_infill_density','skeleton_infill_density'):
+                meta(part, key, '100%')
+            meta(part, 'sparse_infill_pattern', 'zig-zag')
+    plate = ET.SubElement(config, 'plate')
+    meta(plate, 'plater_id', 1)
+    meta(plate, 'plater_name', title or f'TAG_{tag:08d}')
+    meta(plate, 'locked', 'false')
+    meta(plate, 'filament_map_mode', 'Auto For Flush')
+    instance = ET.SubElement(plate, 'model_instance')
+    meta(instance, 'object_id', len(meshes)+2)
+    meta(instance, 'instance_id', 0)
+    meta(instance, 'identify_id', 1)
+    profile = json.loads((Path(__file__).resolve().parent/'assets/h2d_pro_04.json').read_text(encoding='utf-8'))
+    if title is not None:
+        bounds = np.vstack([m.vertices for m in meshes])
+        if bounds[:,0].max() < 240:
+            profile['wipe_tower_x'] = ['245']
+    profile = json.dumps(profile, ensure_ascii=False, indent=2).encode('utf-8')
     content_types = b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'
     relationships = b'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", content_types)
         archive.writestr("_rels/.rels", relationships)
         archive.writestr("3D/3dmodel.model", ET.tostring(model, encoding="utf-8", xml_declaration=True))
+        archive.writestr('Metadata/project_settings.config', profile)
+        archive.writestr('Metadata/model_settings.config', ET.tostring(config, encoding='utf-8', xml_declaration=True))
 
 
 def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped: bool = False):
