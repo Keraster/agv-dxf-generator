@@ -473,7 +473,7 @@
     "2",
     "1"
   ],
-  "filament_map_mode": "Auto For Flush",
+  "filament_map_mode": "Manual",
   "filament_max_volumetric_speed": [
     "12",
     "12",

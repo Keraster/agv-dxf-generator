@@ -223,6 +223,8 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
         ET.SubElement(parent, 'metadata', key=key, value=str(value))
     meta(obj, 'name', title or f'TAG_{tag:08d}')
     meta(obj, 'extruder', 1)
+    face_on_bed = any(name=='WHITE_PATTERN' and mesh.vertices[:,2].min()<1e-8
+                      for (name,_,_),mesh in zip(specs,meshes))
     for index, (name, _, _) in enumerate(specs):
         part = ET.SubElement(obj, 'part', id=str(index+2), subtype='normal_part')
         meta(part, 'name', name)
@@ -231,18 +233,36 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
             for key in ('sparse_infill_density','skin_infill_density','skeleton_infill_density'):
                 meta(part, key, '100%')
             meta(part, 'sparse_infill_pattern', 'zig-zag')
-            meta(part, 'outer_wall_speed', '40,40,40,40,40')
-            meta(part, 'inner_wall_speed', '80,80,80,80,80')
+            # First-layer speeds remain 20/30; only hidden colour layers speed up.
+            meta(part, 'outer_wall_speed', ','.join([str(60 if face_on_bed else 40)]*5))
+            meta(part, 'inner_wall_speed', ','.join([str(120 if face_on_bed else 80)]*5))
+        else:
+            # Standard H2D Pro speeds, still capped by the PLA volumetric limit.
+            for key,value in (('outer_wall_speed',200),('inner_wall_speed',300),
+                              ('sparse_infill_speed',350),('internal_solid_infill_speed',250)):
+                meta(part,key,','.join([str(value)]*5))
     plate = ET.SubElement(config, 'plate')
     meta(plate, 'plater_id', 1)
     meta(plate, 'plater_name', title or f'TAG_{tag:08d}')
     meta(plate, 'locked', 'false')
-    meta(plate, 'filament_map_mode', 'Auto For Flush')
+    xmin = min(m.vertices[:,0].min() for m in meshes)
+    xmax = max(m.vertices[:,0].max() for m in meshes)
+    if title is None:
+        shift = 150-(xmin+xmax)/2
+        xmin += shift; xmax += shift
+    # Both nozzles can reach X=25..325. Keep edge-plate placement unchanged;
+    # Bambu must choose a reachable nozzle for plates outside the shared area.
+    map_mode = 'Manual' if xmin>=25-1e-6 and xmax<=325+1e-6 else 'Auto For Flush'
+    meta(plate, 'filament_map_mode', map_mode)
+    if map_mode == 'Manual':
+        meta(plate, 'filament_maps', '1 2 1')
+        meta(plate, 'filament_volume_maps', '0 0 0')
     instance = ET.SubElement(plate, 'model_instance')
     meta(instance, 'object_id', len(meshes)+2)
     meta(instance, 'instance_id', 0)
     meta(instance, 'identify_id', 1)
     profile = json.loads((Path(__file__).resolve().parent/'assets/h2d_pro_04.json').read_text(encoding='utf-8'))
+    profile['filament_map_mode'] = map_mode
     if title is not None:
         bounds = np.vstack([m.vertices for m in meshes])
         if bounds[:,0].max() < 240:

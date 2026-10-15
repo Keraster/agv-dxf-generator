@@ -8,15 +8,31 @@ import unittest
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from dataclasses import replace
 from shapely.geometry import LineString, box
 from shapely.ops import unary_union
-from agv_core import LabelSettings
+from agv_core import LabelSettings, payloads
+import zxingcpp
+from test_toolpath_helpers import first_layer_image
 from agv_3d import export_print_files
 from agv_plates import export_plate, layout
 
 BAMBU = Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'Bambu Studio/bambu-studio.exe'
 
 class ProfileTests(unittest.TestCase):
+    def test_plate_keeps_reachable_nozzles_without_moving_tags(self):
+        s=LabelSettings(container_mode=True,container_no_base=True,plate_layout=True,output_formats=('3MF',))
+        placements=layout([519,520,521],s)[0]
+        with tempfile.TemporaryDirectory() as td:
+            for shift,expected in ((0,'Auto For Flush'),(25,'Manual')):
+                export_plate(Path(td),1,[replace(p,x=p.x+shift) for p in placements],s)
+                with zipfile.ZipFile(Path(td)/'3MF/PLATE_0001.3mf') as z:
+                    config=ET.fromstring(z.read('Metadata/model_settings.config'))
+                    plate={m.get('key'):m.get('value') for m in config.findall('plate/metadata')}
+                    self.assertEqual(plate['filament_map_mode'],expected)
+                    model=ET.fromstring(z.read('3D/3dmodel.model'))
+                    self.assertNotIn('transform',model.find('{*}build/{*}item').attrib)
+
     def test_project_materials_and_quality(self):
         with tempfile.TemporaryDirectory() as td:
             for container in (False, True):
@@ -25,6 +41,13 @@ class ProfileTests(unittest.TestCase):
                     profile=json.loads(z.read('Metadata/project_settings.config'))
                     config=ET.fromstring(z.read('Metadata/model_settings.config'))
                     self.assertEqual(profile['wall_generator'],'arachne')
+                    self.assertEqual(profile['filament_map_mode'],'Manual')
+                    plate={m.get('key'):m.get('value') for m in config.findall('plate/metadata')}
+                    self.assertEqual(plate['filament_map_mode'],'Manual')
+                    self.assertEqual(plate['filament_maps'],'1 2 1')
+                    self.assertEqual(set(profile['filament_max_volumetric_speed']),{'12'})
+                    self.assertEqual(profile['wall_loops'],'3')
+                    self.assertEqual(profile['sparse_infill_density'],'15%')
                     self.assertEqual(profile['layer_height'],'0.28')
                     ranges=ET.fromstring(z.read('Metadata/layer_config_ranges.xml'))
                     interval=ranges.find('object/range')
@@ -50,8 +73,14 @@ class ProfileTests(unittest.TestCase):
                 config=ET.fromstring(z.read('Metadata/model_settings.config'))
                 parts=[{m.get('key'):m.get('value') for m in p} for p in config.findall('object/part')]
                 self.assertEqual([p['name'] for p in parts],['BLACK_PATTERN','WHITE_PATTERN','MOUNT'])
+                plate={m.get('key'):m.get('value') for m in config.findall('plate/metadata')}
+                self.assertEqual(plate['filament_maps'],'1 2 1')
+                self.assertEqual(plate['filament_map_mode'],'Manual')
                 self.assertEqual([p['extruder'] for p in parts],['1','2','3'])
                 lines=z.read('Metadata/plate_1.gcode').decode().splitlines()
+            image,segments=first_layer_image(folder/'plate_1.gcode')
+            self.assertEqual({b.text for b in zxingcpp.read_barcodes(image)},set(payloads(519)))
+            self.assertEqual({round(feed/60,4) for _,_,_,feed,_ in segments},{20,30})
             x=y=z=0.; tool=-1; width=.42; feature='';paths=[];layer_samples=[]
             for line in lines:
                 if line.startswith('; Z_HEIGHT:'):z=float(line.split(':')[1])
