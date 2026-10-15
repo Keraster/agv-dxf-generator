@@ -15,3 +15,5 @@ Product 2.1 adds optional plate_layout (bed_width/depth/margin/gap) and independ
 Container mode uses an independent Метки_тары registry namespace, ignores maps, forces face down and has a 100 mm footprint. MOUNT is a separate component/material: editable plate thickness (default 10 mm), ribs 4 mm, editable inner gap and rib height. Validate with test_container, including format selection and UI profile persistence.
 
 Container-only without_base replaces BLACK_BASE with BLACK_PATTERN at the same thickness as WHITE_PATTERN. Both contact MOUNT directly; ordinary labels retain their base. Test thickness, labels/axes coverage and persistence with test_mount_options.
+
+Typography settings: tag_stroke/xy_stroke change full stroke width in mm, axis_width is full line width. Positive X/Y arrowheads are filled; negative arrowheads keep outlines. Verify readability, fill topology and round-trip with test_typography.

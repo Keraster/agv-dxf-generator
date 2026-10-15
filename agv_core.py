@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -83,6 +83,9 @@ class LabelSettings:
 
     mount_thickness: float = 10.0
     container_no_base: bool = False
+    tag_stroke: float = 0.0
+    xy_stroke: float = 0.0
+    axis_width: float = 0.2
 
     @property
     def without_base(self):
@@ -113,6 +116,10 @@ class LabelSettings:
         return any(kind in self.formats for kind in ('STEP','3MF','STL'))
 
     def validate(self):
+        if any(not math.isfinite(v) or not -.05 <= v <= .3 for v in (self.tag_stroke,self.xy_stroke)):
+            raise UserError('Изменение толщины штриха TAG и X/Y: от −0,05 до +0,30 мм.')
+        if not math.isfinite(self.axis_width) or not .1 <= self.axis_width <= .8:
+            raise UserError('Ширина осей и стрелок: от 0,1 до 0,8 мм.')
         if not self.formats or len(set(self.formats)) != len(self.formats) or any(k not in ('DXF','STEP','3MF','STL') for k in self.formats):
             raise UserError('Выберите хотя бы один формат: DXF, STEP, 3MF или STL.')
         if self.container_mode:
@@ -499,14 +506,18 @@ def layer_geometry(tag: int, settings: LabelSettings):
             [(s-inset-length, c-tip), (s-inset, c), (s-inset-length, c+tip), (s-inset-length, c-tip)],
             [(c-tip, s-inset-length), (c, s-inset), (c+tip, s-inset-length), (c-tip, s-inset-length)],
         ):
-            black.append(LineString(points).buffer(.1, cap_style="flat", join_style="mitre"))
+            # Positive X/Y arrowheads are solid; negative ends retain their outline.
+            if len(points)==4 and (points[1]==(s-inset,c) or points[1]==(c,s-inset)):
+                black.append(Polygon(points).buffer(settings.axis_width/2,join_style="mitre"))
+            else:
+                black.append(LineString(points).buffer(settings.axis_width/2, cap_style="flat", join_style="mitre"))
         black.extend([
-            placed_text("X", 2.5, s-2.0, c+2.5, "bottom_right"),
-            placed_text("Y", 2.5, c-2.5, s-1.5, "top_right"),
+            placed_text("X", 2.5, s-2.0, c+2.5, "bottom_right").buffer(settings.xy_stroke/2,join_style="mitre"),
+            placed_text("Y", 2.5, c-2.5, s-1.5, "top_right").buffer(settings.xy_stroke/2,join_style="mitre"),
         ])
     if settings.caption:
         black.append(placed_text(f"TAG {tag:08d}", 2.8, s-max(3, settings.corner_radius),
-                                 s-1.5, align="top_right", bold=True))
+                                 s-1.5, align="top_right", bold=True).buffer(settings.tag_stroke/2,join_style="mitre"))
     if settings.container_mode:
         from shapely.affinity import translate
         offset=(100-s)/2

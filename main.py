@@ -278,6 +278,15 @@ class MainWindow(QMainWindow):
         form.addRow("Скругление R",self.radius)
         form.addRow("Чёрная основа, Z",self.base_thickness)
         form.addRow("Белый рисунок, Z",self.white_thickness)
+        for name,label,minimum,maximum,default in (
+                ('tag_stroke','Штрих TAG: ± мм',-.05,.3,0),
+                ('xy_stroke','Штрих X/Y: ± мм',-.05,.3,0),
+                ('axis_width','Оси и стрелки, мм',.1,.8,.2)):
+            control=QDoubleSpinBox(); control.setRange(minimum,maximum); control.setDecimals(2); control.setSingleStep(.01); control.setValue(default)
+            control.setToolTip('Изменение ширины штриха относительно исходного шрифта. 0 — исходный, плюс — толще, минус — тоньше.' if name!='axis_width' else 'Полная ширина линий осей и контуров стрелок. Наконечники возле X и Y всегда закрашены.')
+            setattr(self,name,control); form.addRow(label,control)
+            control.valueChanged.connect(self.schedule_refresh)
+
         checks = QWidget(); checks_layout = QGridLayout(checks); checks_layout.setContentsMargins(0,3,0,0)
         self.axes=QCheckBox("Оси X/Y"); self.frame=QCheckBox("Рамка")
         self.caption=QCheckBox("Подпись TAG"); self.fill=QCheckBox("Заливки DXF")
@@ -452,7 +461,7 @@ class MainWindow(QMainWindow):
         geometry = data.get('geometry', {})
         numbers = {'size': self.size, 'code_size': self.code_size, 'pitch': self.pitch,
                    'corner_radius': self.radius, 'base_thickness': self.base_thickness,
-                   'white_thickness': self.white_thickness,
+                   'white_thickness': self.white_thickness, 'tag_stroke':self.tag_stroke, 'xy_stroke':self.xy_stroke, 'axis_width':self.axis_width,
                    'bed_width': self.bed_width, 'bed_depth': self.bed_depth,
                    'bed_margin': self.bed_margin, 'bed_gap': self.bed_gap}
         for name, control in numbers.items():
@@ -533,7 +542,7 @@ class MainWindow(QMainWindow):
         defaults = LabelSettings(fill_voids=filled)
         for name, control in (('size', self.size), ('code_size', self.code_size), ('pitch', self.pitch),
                               ('corner_radius', self.radius), ('base_thickness', self.base_thickness),
-                              ('white_thickness', self.white_thickness)):
+                              ('white_thickness', self.white_thickness), ('tag_stroke',self.tag_stroke), ('xy_stroke',self.xy_stroke), ('axis_width',self.axis_width)):
             control.setValue(getattr(defaults, name))
         for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids'):
             getattr(self, name).setChecked(getattr(defaults, name))
@@ -675,7 +684,7 @@ class MainWindow(QMainWindow):
                              self.radius.value(),self.base_thickness.value(),self.white_thickness.value(),self.export_3d.isChecked(),self.fill_voids.isChecked(),
                              self.plate_layout.isChecked(),self.bed_width.value(),self.bed_depth.value(),self.bed_margin.value(),self.bed_gap.value(),self.face_down.isChecked(),self.tags_per_plate.value(),
                              self.container_mode.isChecked(),self.mount_gap.value(),self.mount_height.value(),
-                             tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())),self.mount_thickness.value(),self.container_no_base.isChecked())
+                             tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())),self.mount_thickness.value(),self.container_no_base.isChecked(),self.tag_stroke.value(),self.xy_stroke.value(),self.axis_width.value())
 
     def refresh(self):
         self.debounce.stop()
