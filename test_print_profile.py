@@ -41,6 +41,9 @@ class ProfileTests(unittest.TestCase):
                     profile=json.loads(z.read('Metadata/project_settings.config'))
                     config=ET.fromstring(z.read('Metadata/model_settings.config'))
                     self.assertEqual(profile['wall_generator'],'arachne')
+                    self.assertEqual(profile['reduce_crossing_wall'],'1')
+                    self.assertEqual(profile['max_travel_detour_distance'],'50%')
+                    self.assertEqual(profile['reduce_infill_retraction_mode'],'Disabled')
                     self.assertEqual(profile['filament_map_mode'],'Manual')
                     plate={m.get('key'):m.get('value') for m in config.findall('plate/metadata')}
                     self.assertEqual(plate['filament_map_mode'],'Manual')
@@ -70,6 +73,10 @@ class ProfileTests(unittest.TestCase):
             result=subprocess.run([str(BAMBU),'--slice','1','--outputdir',td,'--export-3mf','sliced.3mf',str(folder/'TAG_00000519.3mf')],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),timeout=120)
             self.assertEqual(result.returncode,0,(folder/'result.json').read_text())
             with zipfile.ZipFile(folder/'sliced.3mf') as z:
+                profile=json.loads(z.read('Metadata/project_settings.config'))
+                self.assertEqual(profile['reduce_crossing_wall'],'1')
+                self.assertEqual(profile['max_travel_detour_distance'],'50%')
+                self.assertEqual(profile['reduce_infill_retraction_mode'],'Disabled')
                 config=ET.fromstring(z.read('Metadata/model_settings.config'))
                 parts=[{m.get('key'):m.get('value') for m in p} for p in config.findall('object/part')]
                 self.assertEqual([p['name'] for p in parts],['BLACK_PATTERN','WHITE_PATTERN','MOUNT'])

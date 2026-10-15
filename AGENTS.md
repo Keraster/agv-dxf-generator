@@ -27,3 +27,5 @@ Typography settings: tag_stroke/xy_stroke change full stroke width in mm, axis_w
 Use deterministic H2D Pro Manual filament mapping 1/2/1 (black/white/mount) in project and plate metadata; ensure first-layer barcodes decode after nozzle assignment changes.
 
 Manual 1/2/1 applies only when the built geometry lies inside shared nozzle X=25..325; edge plates retain Auto For Flush so their positions need not move. Check native slicing for these plate exports.
+
+2.8.3 enables reduce_crossing_wall with a 50% detour limit and disables reduce_infill_retraction_mode. Preserve stock retraction lengths/speeds, thermal settings and structural settings. Check that Bambu retains these options after slicing and that all 16 first-layer codes decode. Do not promise that software alone removes physical nozzle contamination or moisture defects.
