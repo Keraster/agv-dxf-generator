@@ -366,6 +366,9 @@ class MainWindow(QMainWindow):
         self.plates_only=QCheckBox("Только сборки столов — без отдельных TAG")
         self.plates_only.setToolTip("Сохранять только PLATE в выбранных форматах STEP, 3MF, STL. Отдельные TAG и DXF не создаются; номера всех меток учитываются.")
         printer_form.addRow(self.plates_only)
+        self.batch_project=QCheckBox("Вся партия одним проектом 3MF")
+        self.batch_project.setToolTip("Дополнительно создать BATCH.3mf: до 36 отдельных столов с метками и башнями. Печать запускается из Bambu Studio.")
+        printer_form.addRow(self.batch_project)
         self.tags_per_plate=QSpinBox(); self.tags_per_plate.setRange(0,5000)
         self.tags_per_plate.setSpecialValueText("Авто (максимум)")
         self.tags_per_plate.setAccessibleName("Меток на одном plate")
@@ -446,7 +449,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction("О программе", self.show_about)
         for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap,self.tags_per_plate,self.bed_origin_x,self.bed_front_reserve,self.tower_x,self.tower_y,self.tower_width,self.tower_depth):
             control.valueChanged.connect(self.schedule_refresh)
-        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down,self.tower_position,self.plates_only):
+        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down,self.tower_position,self.plates_only,self.batch_project):
             control.toggled.connect(self.schedule_refresh)
         self.output.textChanged.connect(self.schedule_refresh)
         self.manual.textChanged.connect(self.manual_changed)
@@ -498,7 +501,7 @@ class MainWindow(QMainWindow):
         per_plate = geometry.get('tags_per_plate', 0)
         if type(per_plate) is int and 0 <= per_plate <= 5000:
             self.tags_per_plate.setValue(per_plate)
-        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down', 'tower_position', 'plates_only'):
+        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down', 'tower_position', 'plates_only', 'batch_project'):
             if type(geometry.get(name)) is bool:
                 getattr(self, name).setChecked(geometry[name])
         self.container_mode.setChecked(geometry.get('container_mode') is True)
@@ -716,7 +719,7 @@ class MainWindow(QMainWindow):
                              self.container_mode.isChecked(),self.mount_gap.value(),self.mount_height.value(),
                              tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())),self.mount_thickness.value(),self.container_no_base.isChecked(),self.tag_stroke.value(),self.xy_stroke.value(),self.axis_width.value(),
                              bed_origin_x=self.bed_origin_x.value(),bed_front_reserve=self.bed_front_reserve.value(),
-                             tower_position=self.tower_position.isChecked(),tower_x=self.tower_x.value(),tower_y=self.tower_y.value(),tower_width=self.tower_width.value(),tower_depth=self.tower_depth.value(),plates_only=self.plates_only.isChecked())
+                             tower_position=self.tower_position.isChecked(),tower_x=self.tower_x.value(),tower_y=self.tower_y.value(),tower_width=self.tower_width.value(),tower_depth=self.tower_depth.value(),plates_only=self.plates_only.isChecked(),batch_project=self.batch_project.isChecked())
 
     def refresh(self):
         self.debounce.stop()
@@ -732,6 +735,7 @@ class MainWindow(QMainWindow):
         self.face_down.setToolTip('Для тары рисунок всегда ориентирован к столу.' if container else 'Перевернуть объёмные модели рисунком вниз.')
         self.scope_hint.setText('Тара: отдельный учёт в «Метки_тары». Карта и номера обычных меток не учитываются.' if container else 'Обычные метки: карта и текущий учёт.')
         self.plates_only.setEnabled(self.plate_layout.isChecked())
+        self.batch_project.setEnabled(self.plate_layout.isChecked() and self.export_3d.isChecked() and self.format_checks["3MF"].isChecked())
         for kind,c in self.format_checks.items(): c.setEnabled((kind=='DXF' and not (self.plate_layout.isChecked() and self.plates_only.isChecked())) or (kind!='DXF' and self.export_3d.isChecked()))
         self.mount_preview.set_settings(self.settings())
         explicit=self.explicit_mode.isChecked()

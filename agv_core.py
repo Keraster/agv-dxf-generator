@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.9.3"
+VERSION = "2.10.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -94,6 +94,7 @@ class LabelSettings:
     tower_width: float = 60.0
     tower_depth: float = 33.0
     plates_only: bool = False
+    batch_project: bool = False
 
     @property
     def without_base(self):
@@ -310,7 +311,7 @@ def tag_files(folder):
                 for name in plate.get('files',[]):
                     candidate=(manifest.parent/name).resolve()
                     if not candidate.is_relative_to(manifest.parent.resolve()) or not candidate.is_file(): continue
-                    if not re.fullmatch(r'PLATE_\d+(?:_(?:BLACK|WHITE|MOUNT))?\.(?:step|3mf|stl)',candidate.name,re.IGNORECASE): continue
+                    if not re.fullmatch(r'(?:PLATE_\d+(?:_(?:BLACK|WHITE|MOUNT))?\.(?:step|3mf|stl)|BATCH\.3mf)',candidate.name,re.IGNORECASE): continue
                     for placement in plate.get('placements',[]):
                         tag=placement.get('tag')
                         if type(tag) is int and 0 <= tag <= MAX_TAG:
@@ -659,6 +660,8 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
         layouts = validate_layout(custom_plates if custom_plates is not None else layout(plan.tags, settings), plan.tags, settings)
     elif custom_plates is not None:
         raise UserError('Для ручного размещения включите сохранение сборок на столах.')
+    if settings.batch_project and settings.plate_layout and '3MF' in settings.formats and len(layouts) > 36:
+        raise UserError('В один проект Bambu Studio помещается максимум 36 столов. Уменьшите партию или выключите общий проект.')
     if info and not allow_repeats:
         if hashlib.sha256(Path(info.path).read_bytes()).hexdigest() != info.digest:
             raise UserError("Карта изменилась после загрузки. Загрузите её заново перед экспортом.")
@@ -702,6 +705,12 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                     callback = (lambda: progress(len(individual_tags)+number-1, len(individual_tags)+len(layouts), placements[0].tag)) if progress else None
                     plates.append(export_plate(staging, number, placements, settings, callback))
                 if progress: progress(len(individual_tags)+len(layouts), len(individual_tags)+len(layouts), plan.tags[-1])
+            project_file = None
+            if settings.batch_project and settings.plate_layout and '3MF' in settings.formats:
+                from agv_3d import combine_plate_projects
+                project_file = '3MF/BATCH.3mf'
+                combine_plate_projects([staging/f'3MF/PLATE_{n:04d}.3mf' for n in range(1,len(plates)+1)],staging/project_file)
+                for plate in plates: plate['files'].append(project_file)
             manifest = {
                 "application": "AGV DXF Generator", "version": VERSION,
                 "created_at": datetime.now().astimezone().isoformat(),
@@ -710,6 +719,7 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
                 "numbering_mode": "explicit_allow_repeats" if allow_repeats else "free_tags",
                 "manual_tags": manual_tags,
                 "plates": plates,
+                "batch_project": project_file,
                 "selected_formats": list(settings.formats),
                 "formats": [k for k in settings.formats if k!='STL']+(['STL_BLACK','STL_WHITE']+(['STL_MOUNT'] if settings.container_mode else []) if 'STL' in settings.formats else []),
                 "accounting_scope": 'container' if settings.container_mode else 'standard',

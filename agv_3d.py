@@ -337,3 +337,68 @@ def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped:
     if 'STEP' in formats:
         from agv_step import export_step_file
         export_step_file(target('STEP',stem+'.step'),tag,settings)
+
+
+def combine_plate_projects(paths, destination):
+    """Merge our single-plate projects into Bambu's 36-plate project grid."""
+    from copy import deepcopy
+    from agv_core import UserError
+    if not 1 <= len(paths) <= 36:
+        raise UserError('Один проект Bambu Studio вмещает от 1 до 36 столов.')
+    ET.register_namespace('', CORE)
+    ns = '{' + CORE + '}'
+    cols = math.ceil(math.sqrt(len(paths)))
+    merged = config = ranges = profile = None
+    next_id = 2
+    towers_x, towers_y = [], []
+    for index, path in enumerate(paths):
+        with zipfile.ZipFile(path) as src:
+            model = ET.fromstring(src.read('3D/3dmodel.model'))
+            local_config = ET.fromstring(src.read('Metadata/model_settings.config'))
+            local_ranges = ET.fromstring(src.read('Metadata/layer_config_ranges.xml'))
+            local_profile = json.loads(src.read('Metadata/project_settings.config'))
+            if merged is None:
+                merged = deepcopy(model)
+                merged.find(ns+'resources').clear()
+                merged.find(ns+'resources').append(deepcopy(model.find(ns+'resources/'+ns+'basematerials')))
+                merged.find(ns+'build').clear()
+                merged.find(ns+'metadata[@name="Title"]').text = 'AGV — вся партия'
+                config, ranges, profile = ET.Element('config'), ET.Element('objects'), local_profile.copy()
+                types, rels = src.read('[Content_Types].xml'), src.read('_rels/.rels')
+        objects = model.findall(ns+'resources/'+ns+'object')
+        ids = {o.get('id'): str(next_id+i) for i,o in enumerate(objects)}
+        next_id += len(objects)
+        for obj in objects:
+            obj.set('id', ids[obj.get('id')])
+            for component in obj.findall(ns+'components/'+ns+'component'):
+                component.set('objectid', ids[component.get('objectid')])
+            merged.find(ns+'resources').append(obj)
+        # Bambu H2D Pro physical bed 350x320, 20% spacing; editor origin is
+        # already included in the source meshes, so only shift between beds.
+        dx, dy = (index % cols)*420, -(index // cols)*384
+        for item in model.findall(ns+'build/'+ns+'item'):
+            item.set('objectid',ids[item.get('objectid')])
+            item.set('transform',f'1 0 0 0 1 0 0 0 1 {dx} {dy} 0')
+            merged.find(ns+'build').append(item)
+        for obj in local_config.findall('object'):
+            obj.set('id',ids[obj.get('id')])
+            for part in obj.findall('part'): part.set('id',ids[part.get('id')])
+            config.append(obj)
+        plate = local_config.find('plate')
+        plate.find('metadata[@key="plater_id"]').set('value',str(index+1))
+        for instance in plate.findall('model_instance'):
+            field=instance.find('metadata[@key="object_id"]')
+            field.set('value',ids[field.get('value')])
+            instance.find('metadata[@key="identify_id"]').set('value',str(index+1))
+        config.append(plate)
+        for obj in local_ranges.findall('object'):
+            # Bambu layer ranges use model ordinal (1-based), not resource IDs.
+            obj.set('id',str(index+1)); ranges.append(obj)
+        towers_x.append(local_profile['wipe_tower_x'][0])
+        towers_y.append(local_profile['wipe_tower_y'][0])
+    profile.update(wipe_tower_x=towers_x,wipe_tower_y=towers_y)
+    with zipfile.ZipFile(destination,'w',zipfile.ZIP_DEFLATED) as dst:
+        dst.writestr('[Content_Types].xml',types); dst.writestr('_rels/.rels',rels)
+        for name,root in [('3D/3dmodel.model',merged),('Metadata/model_settings.config',config),('Metadata/layer_config_ranges.xml',ranges)]:
+            dst.writestr(name,ET.tostring(root,encoding='utf-8',xml_declaration=True))
+        dst.writestr('Metadata/project_settings.config',json.dumps(profile,ensure_ascii=False,indent=2))
