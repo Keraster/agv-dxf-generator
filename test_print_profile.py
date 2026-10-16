@@ -54,7 +54,10 @@ class ProfileTests(unittest.TestCase):
                     self.assertEqual(profile['layer_height'],'0.28')
                     ranges=ET.fromstring(z.read('Metadata/layer_config_ranges.xml'))
                     interval=ranges.find('object/range')
-                    self.assertAlmostEqual(float(interval.find('option').text),.2 if container else .1)
+                    self.assertAlmostEqual(float(interval.find('option').text),.16 if container else .1)
+                    self.assertAlmostEqual(float(profile['initial_layer_print_height']),.14 if container else .1)
+                    self.assertEqual(profile['initial_layer_speed'],'30' if container else '20')
+                    self.assertEqual(profile['initial_layer_infill_speed'],'50' if container else '30')
                     self.assertAlmostEqual(float(interval.get('min_z')),0 if container else .9)
                     self.assertAlmostEqual(float(interval.get('max_z')),.3 if container else 1.2)
                     self.assertEqual(profile['printer_settings_id'],'Bambu Lab H2D Pro 0.4 nozzle')
@@ -62,7 +65,25 @@ class ProfileTests(unittest.TestCase):
                     parts=[{m.get('key'):m.get('value') for m in p} for p in config.findall('object/part')]
                     self.assertEqual([p['extruder'] for p in parts],['1','2','3'] if container else ['1','2'])
                     self.assertTrue(all(p['sparse_infill_density']=='100%' for p in parts[:2]))
+                    for part in parts[:2]:
+                        self.assertEqual(set(part['outer_wall_speed'].split(',')),{'80' if container else '40'})
+                        self.assertEqual(set(part['inner_wall_speed'].split(',')),{'160' if container else '80'})
                     if container:self.assertNotIn('sparse_infill_density',parts[2])
+
+    def test_face_down_layers_match_colour_thickness(self):
+        with tempfile.TemporaryDirectory() as td:
+            for thickness,first,layer in ((.1,.1,.1),(.15,.15,.15),(.16,.08,.08),(.2,.12,.08),(.3,.14,.16),(.7,.14,.28)):
+                with self.subTest(thickness=thickness):
+                    export_print_files(Path(td),101,LabelSettings(face_down=True,fill_voids=True,white_thickness=thickness,output_formats=('3MF',)))
+                    with zipfile.ZipFile(Path(td)/'TAG_00000101.3mf') as z:
+                        profile=json.loads(z.read('Metadata/project_settings.config'))
+                        interval=ET.fromstring(z.read('Metadata/layer_config_ranges.xml')).find('object/range')
+                    self.assertAlmostEqual(float(profile['initial_layer_print_height']),first)
+                    self.assertAlmostEqual(float(interval.find('option').text),layer)
+                    self.assertAlmostEqual(float(interval.get('max_z')),thickness)
+                    self.assertGreaterEqual(first,.08)
+                    self.assertGreaterEqual(layer,.08)
+                    self.assertAlmostEqual(first+round((thickness-first)/layer)*layer,thickness)
 
     @unittest.skipUnless(BAMBU.is_file(),'Bambu Studio CLI is not installed')
     def test_real_slicing_preserves_thin_axes_and_materials(self):
@@ -87,7 +108,7 @@ class ProfileTests(unittest.TestCase):
                 lines=z.read('Metadata/plate_1.gcode').decode().splitlines()
             image,segments=first_layer_image(folder/'plate_1.gcode')
             self.assertEqual({b.text for b in zxingcpp.read_barcodes(image)},set(payloads(519)))
-            self.assertEqual({round(feed/60,4) for _,_,_,feed,_ in segments},{20,30})
+            self.assertEqual({round(feed/60,4) for _,_,_,feed,_ in segments},{30,50})
             x=y=z=0.; tool=-1; width=.42; feature='';paths=[];layer_samples=[]
             for line in lines:
                 if line.startswith('; Z_HEIGHT:'):z=float(line.split(':')[1])
@@ -98,11 +119,11 @@ class ProfileTests(unittest.TestCase):
                 if not re.match(r'G[0123] ',line):continue
                 a={k:float(v) for k,v in re.findall(r'([XYE])(-?[\d.]+)',line)}
                 nx,ny=a.get('X',x),a.get('Y',y)
-                if z==.1 and tool==0 and a.get('E',0)>0 and (nx,ny)!=(x,y) and feature!='Custom':
+                if z==.14 and tool==0 and a.get('E',0)>0 and (nx,ny)!=(x,y) and feature!='Custom':
                     paths.append(LineString([(x,y),(nx,ny)]).buffer(width/2))
                 x,y=nx,ny
             self.assertTrue(any(z>.5 and .25<=h<=.280001 for z,h in layer_samples))
-            self.assertTrue(all(h<=.200001 for z,h in layer_samples if 0<z<=.3))
+            self.assertTrue(all(.08-1e-6<=h<=.280001 for z,h in layer_samples if 0<z<=.3))
             black=unary_union(paths)
             for region in (box(115,159.9,185,160.1),box(149.9,125,150.1,195)):
                 self.assertGreater(black.intersection(region).area/region.area,.99)

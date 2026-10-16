@@ -5,7 +5,7 @@ from pathlib import Path
 from dataclasses import replace
 from shapely.geometry import Polygon,box
 import zxingcpp
-from agv_core import LabelSettings,layer_geometry,create_dxf,payloads,UserError
+from agv_core import LabelSettings,layer_geometry,create_dxf,payloads,UserError,caption_shape,outline
 from agv_3d import create_meshes,export_print_files
 from test_3d import check_saved_parts
 from test_step import check_step
@@ -15,6 +15,21 @@ from app_state import SettingsStore
 from PySide6.QtWidgets import QApplication
 
 class TypographyTests(unittest.TestCase):
+ def test_caption_has_open_white_channels_and_keeps_quiet_zone(self):
+  for tag in (0,101,519,11111111,88888888,99999999):
+   for stroke in (0,.05,.3):
+    with self.subTest(tag=tag,stroke=stroke):
+     shape=caption_shape(tag,87,6,stroke)
+     glyphs=sorted(shape.geoms,key=lambda g:g.bounds[0])
+     self.assertEqual(len(glyphs),11)  # TAG and exactly eight digits
+     self.assertTrue(outline(87,6).covers(shape))
+     self.assertGreater(shape.bounds[1],82.25)  # matrix top + one-module quiet zone
+     self.assertGreaterEqual(shape.bounds[0],46.5-stroke/2-1e-6)
+     self.assertTrue(all(b.bounds[0]-a.bounds[2]>=.45-1e-6 for a,b in zip(glyphs,glyphs[1:])))
+     if tag==0:
+      self.assertTrue(all(len(g.interiors)==1 for g in glyphs[3:]))
+     if tag==88888888:
+      self.assertTrue(all(len(g.interiors)==2 for g in glyphs[3:]))
  def test_filled_positive_arrowheads_and_independent_strokes(self):
   s=LabelSettings();base,white=layer_geometry(519,s);black=base.difference(white)
   for tri in (Polygon([(83,41.75),(85.5,43.5),(83,45.25)]),Polygon([(41.75,83),(43.5,85.5),(45.25,83)])):

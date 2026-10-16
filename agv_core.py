@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.10.0"
+VERSION = "2.10.1"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -527,6 +527,32 @@ def placed_text(text, height, x, y, align="top_center", bold=False):
     return translate(shape, xoff=dx, yoff=dy)
 
 
+@lru_cache(maxsize=256)
+def caption_shape(tag, size, radius, stroke=0):
+    """Larger TAG caption with open white channels and aligned eight-digit cells."""
+    height, gap = 3.2, .85
+    shapes=[]; x=0.
+    for char in 'TAG':
+        glyph=text_shape(char,height,True)
+        shapes.append(translate(glyph,xoff=x-glyph.bounds[0]))
+        x+=glyph.bounds[2]-glyph.bounds[0]+gap
+    x+=.5  # word space, in addition to the normal glyph gap
+    digits=[text_shape(str(n),height,True) for n in range(10)]
+    cell=max(g.bounds[2]-g.bounds[0] for g in digits)
+    for char in f'{tag:08d}':
+        glyph=digits[int(char)]; width=glyph.bounds[2]-glyph.bounds[0]
+        shapes.append(translate(glyph,xoff=x-glyph.bounds[0]+(cell-width)/2))
+        x+=cell+gap
+    shape=unary_union(shapes)
+    right=size-max(3,radius); available=right-(size/2+3)
+    width=shape.bounds[2]-shape.bounds[0]
+    if available>0 and width>available:
+        from shapely.affinity import scale
+        factor=available/width
+        shape=scale(shape,xfact=factor,yfact=factor,origin=(0,0))
+    return translate(shape,xoff=right-shape.bounds[2],yoff=size-1-shape.bounds[3]).buffer(stroke/2,join_style='mitre')
+
+
 def outline(size: float, radius: float):
     """Rounded plate; 32 chords per quadrant (R6 deviation below 0.002 mm)."""
     if radius == 0:
@@ -562,8 +588,7 @@ def layer_geometry(tag: int, settings: LabelSettings):
             placed_text("Y", 2.5, c-2.5, s-1.5, "top_right").buffer(settings.xy_stroke/2,join_style="mitre"),
         ])
     if settings.caption:
-        black.append(placed_text(f"TAG {tag:08d}", 2.8, s-max(3, settings.corner_radius),
-                                 s-1.5, align="top_right", bold=True).buffer(settings.tag_stroke/2,join_style="mitre"))
+        black.append(caption_shape(tag,s,settings.corner_radius,settings.tag_stroke))
     if settings.container_mode:
         from shapely.affinity import translate
         offset=(100-s)/2

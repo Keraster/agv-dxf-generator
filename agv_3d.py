@@ -17,7 +17,10 @@ from agv_core import LabelSettings, UserError, layer_geometry, polygons
 
 CLEARANCE = 0.005
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne: первый слой 0,1 мм, рисунок до 0,2 мм, основа и крепление до 0,28 мм.
+PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne, сбалансированный профиль.
+Рисунком к столу: первый слой обычно 0,14 мм, 30/50 мм/с; следующие цветные слои до 0,28 мм, стенки 80/160 мм/с.
+Рисунком вверх: первый слой 0,1 мм, 20/30 мм/с; цветные слои до 0,1 мм, стенки 40/80 мм/с.
+Высоты подбираются под заданную толщину рисунка. Основа и крепление: слои до 0,28 мм.
 Стол Textured PEI, Generic PLA. Выберите фактические катушки.
 Обход стенок включён, предел обхода 50%; пропуск ретракции внутри заполнения отключён.
 Откалибруйте Flow Dynamics и Flow Rate отдельно для чёрного и белого пластика.
@@ -236,9 +239,9 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
             for key in ('sparse_infill_density','skin_infill_density','skeleton_infill_density'):
                 meta(part, key, '100%')
             meta(part, 'sparse_infill_pattern', 'zig-zag')
-            # First-layer speeds remain 20/30; only hidden colour layers speed up.
-            meta(part, 'outer_wall_speed', ','.join([str(60 if face_on_bed else 40)]*5))
-            meta(part, 'inner_wall_speed', ','.join([str(120 if face_on_bed else 80)]*5))
+            # Balanced face-down profile verified by the user; face-up retains fine detail.
+            meta(part, 'outer_wall_speed', ','.join([str(80 if face_on_bed else 40)]*5))
+            meta(part, 'inner_wall_speed', ','.join([str(160 if face_on_bed else 80)]*5))
         else:
             # Standard H2D Pro speeds, still capped by the PLA volumetric limit.
             for key,value in (('outer_wall_speed',200),('inner_wall_speed',300),
@@ -266,6 +269,9 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
     meta(instance, 'identify_id', 1)
     profile = json.loads((Path(__file__).resolve().parent/'assets/h2d_pro_04.json').read_text(encoding='utf-8'))
     profile['filament_map_mode'] = map_mode
+    if face_on_bed:
+        profile['initial_layer_speed'] = '30'
+        profile['initial_layer_infill_speed'] = '50'
     if title is not None:
         bounds = np.vstack([m.vertices for m in meshes])
         if bounds[:,0].max() < 240:
@@ -291,11 +297,14 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
             layer_range = ET.SubElement(range_object, 'range', min_z=f'{low:.9f}', max_z=f'{high:.9f}')
             height = (high-low) / max(1, math.ceil((high-low)/.1 - 1e-8))
             if low < 1e-8:
-                remaining = high - .1
-                if remaining >= .08:
-                    height = remaining / max(1, math.ceil(remaining/.2 - 1e-8))
-                elif remaining > 1e-8:
-                    profile['initial_layer_print_height'] = f'{high:.6f}'
+                first=min(.14,high)
+                remaining=high-first
+                # Avoid a residual layer thinner than the H2D 0.08 mm minimum.
+                if 1e-8 < remaining < .08-1e-8:
+                    first=high-.08 if high>=.16-1e-8 else high
+                    remaining=high-first
+                profile['initial_layer_print_height'] = f'{first:.6f}'
+                height=remaining/max(1,math.ceil(remaining/.28-1e-8)) if remaining>1e-8 else first
             ET.SubElement(layer_range, 'option', opt_key='layer_height').text = f'{height:.6f}'
             if low > 1e-8:
                 if low < .18:

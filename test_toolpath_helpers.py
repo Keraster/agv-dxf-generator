@@ -4,17 +4,18 @@ from pathlib import Path
 from PIL import Image,ImageDraw
 
 def read(path):
- x=y=0.;z=0.;tool=-1;w=.42;f=0.;feature='';out=[]
+ x=y=0.;z=0.;first=None;tool=-1;w=.42;f=0.;feature='';out=[]
  for line in Path(path).read_text().splitlines():
   if line.startswith('; Z_HEIGHT:'):
    z=float(line.split(':')[1])
-   if z>.100001:break
+   if first is None:first=z
+   if z>first+1e-6:break
   if line.startswith('; LINE_WIDTH:'):w=float(line.split(':')[1])
   if line.startswith('; FEATURE:'):feature=line.split(':')[1].strip()
   if re.fullmatch(r'T\d+',line):tool=int(line[1:])
   if not re.match(r'G[0123] ',line):continue
   a={k:float(v) for k,v in re.findall(r'([XYEFIJP])(-?[\d.]+)',line)};nx,ny=a.get('X',x),a.get('Y',y);f=a.get('F',f)
-  if z==.1 and a.get('E',0)>0 and (x,y)!=(nx,ny) and feature!='Custom' and tool in (0,1):
+  if first is not None and abs(z-first)<1e-6 and a.get('E',0)>0 and (x,y)!=(nx,ny) and feature!='Custom' and tool in (0,1):
    points=[(x,y),(nx,ny)]
    if line.startswith(('G2 ','G3 ')) and ('I' in a or 'J' in a):
     cx,cy=x+a.get('I',0),y+a.get('J',0);radius=math.hypot(x-cx,y-cy);start=math.atan2(y-cy,x-cx);end=math.atan2(ny-cy,nx-cx);delta=(end-start)%(2*math.pi) if line.startswith('G3 ') else -((start-end)%(2*math.pi));steps=max(2,math.ceil(abs(delta)*radius/.02));points=[(cx+radius*math.cos(start+delta*i/steps),cy+radius*math.sin(start+delta*i/steps)) for i in range(steps+1)]

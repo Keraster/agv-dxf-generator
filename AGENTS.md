@@ -20,9 +20,9 @@ Typography settings: tag_stroke/xy_stroke change full stroke width in mm, axis_w
 
 3MF includes a Bambu H2D Pro 0.4 / Generic PLA project profile, explicit part materials and 100% pattern infill. Individual build items are centered at (150,160); plate placements stay unchanged. Keep the stock-derived profile free of user/device credentials. Run test_print_profile, including native Bambu CLI slicing when available, after profile or 3MF metadata changes. Do not claim physical print validation from toolpath tests.
 
-3MF quality ranges preserve 0.1 mm face-up detail and use up to 0.2 mm face-down colour layers after a 0.1 mm first layer; bulk uses 0.28 mm. Pattern speeds 40/80, bulk 80/160, PLA volumetric limit unchanged. Verify range bounds, thin first-layer axes and actual sliced layer heights.
+3MF quality ranges preserve 0.1 mm face-up detail. Since 2.10.1, face-down uses the balanced profile: first layer normally 0.14 mm (adjusted for thin patterns), then colour layers up to 0.28 mm, exactly matching the selected colour thickness without a residual layer below 0.08 mm. Bulk uses 0.28 mm. Verify range bounds, thin first-layer axes and actual sliced layer heights.
 
-2.8.2 speeds: face-down colour parts 60/120 after the first layer, face-up 40/80; MOUNT standard H2D Pro speeds 200/300/350/250 with the unchanged 12 mm3/s PLA cap. Preserve first-layer 20/30 and verify all 16 codes from first-layer toolpaths. Do not change acceleration, temperature, cooling or structural settings as part of speed tuning without checking their implications.
+2.10.1 speeds: face-down first layer 30/50 and colour walls 80/160; face-up first layer 20/30 and colour walls 40/80. MOUNT keeps standard H2D Pro speeds 200/300/350/250 with the unchanged 12 mm3/s PLA cap. Verify all 16 codes from first-layer toolpaths. Do not change acceleration, temperature, cooling or structural settings as part of speed tuning without checking their implications. The user confirmed physical quality of the balanced profile; the enlarged, spaced TAG caption needs a new physical print. Preserve eight digits, glyph counters, white channels and code quiet zones in test_typography.
 
 Use deterministic H2D Pro Manual filament mapping 1/2/1 (black/white/mount) in project and plate metadata; ensure first-layer barcodes decode after nozzle assignment changes.
 
