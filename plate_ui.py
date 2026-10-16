@@ -50,7 +50,7 @@ class PlatePreview(QWidget):
         x,y=self.point_mm(event.position()); dx,dy=self.drag_offset
         s=self.settings; m=s.bed_margin
         self.moved.emit(round(max(m,min(x-dx,s.bed_width-m-s.footprint)),2),
-                        round(max(m,min(y-dy,s.bed_depth-m-s.footprint)),2))
+                        round(max(m+s.bed_front_reserve,min(y-dy,s.bed_depth-m-s.footprint)),2))
 
     def mouseReleaseEvent(self, event):
         if self.drag_offset is not None:
@@ -75,6 +75,13 @@ class PlatePreview(QWidget):
         p.setPen(QPen(QColor('#c7d0df'),1,Qt.DashLine)); p.setBrush(Qt.NoBrush)
         m=s.bed_margin
         p.drawRect(QRectF(left+m*scale,top+m*scale,(s.bed_width-2*m)*scale,(s.bed_depth-2*m)*scale))
+        if s.bed_front_reserve:
+            p.setBrush(QColor('#fff2cc')); p.setPen(Qt.NoPen)
+            p.drawRect(QRectF(left,top+(s.bed_depth-s.bed_front_reserve)*scale,s.bed_width*scale,s.bed_front_reserve*scale))
+        if s.tower_position:
+            rect=QRectF(left+(s.tower_x-s.bed_origin_x)*scale,top+(s.bed_depth-s.tower_y-40)*scale,s.tower_width*scale,40*scale)
+            p.setBrush(QColor('#aaaaaa')); p.setPen(QColor('#555555')); p.drawRect(rect)
+            p.drawText(rect,Qt.AlignCenter,'Башня*')
         for i,part in enumerate(self.plates[self.index]):
             rect=QRectF(left+part.x*scale,top+(s.bed_depth-part.y-s.footprint)*scale,s.footprint*scale,s.footprint*scale)
             p.setPen(QPen(QColor('#2458c8'),3 if i in self.selections else 1)); p.setBrush(QColor('#cddfff' if i in self.selections else '#e8efff'))
@@ -92,7 +99,7 @@ class PlateEditor(QDialog):
         self.undo_stack=[]; self.redo_stack=[]; self.drag_before=None
         self.setWindowTitle('Редактор размещения на столах'); self.resize(880,min(870,self.screen().availableGeometry().height()-60))
         ui=QVBoxLayout(self)
-        hint=QLabel('Ctrl + клик — несколько меток; Ctrl+A на столе — все. Стрелки — 1 мм, Shift — 10 мм, Alt — 0,1 мм.\nX/Y — левый нижний угол активной метки. Начало координат — левый нижний угол стола.')
+        hint=QLabel('Ctrl + клик — несколько меток; Ctrl+A на столе — все. Стрелки — 1 мм, Shift — 10 мм, Alt — 0,1 мм.\nX/Y — левый нижний угол активной метки. Начало координат — левый нижний угол рабочей области. * Глубина башни условная (40 мм), точную вычисляет слайсер.')
         hint.setWordWrap(True); ui.addWidget(hint)
         history=QHBoxLayout(); ui.addLayout(history)
         self.undo_button=QPushButton('Отменить · Ctrl+Z'); self.redo_button=QPushButton('Повторить · Ctrl+Y')
@@ -245,7 +252,7 @@ class PlateEditor(QDialog):
         if clamp:
             s=self.settings; parts=[plate[i] for i in selected]
             dx=max(s.bed_margin-min(p.x for p in parts),min(dx,s.bed_width-s.bed_margin-s.footprint-max(p.x for p in parts)))
-            dy=max(s.bed_margin-min(p.y for p in parts),min(dy,s.bed_depth-s.bed_margin-s.footprint-max(p.y for p in parts)))
+            dy=max(s.bed_margin+s.bed_front_reserve-min(p.y for p in parts),min(dy,s.bed_depth-s.bed_margin-s.footprint-max(p.y for p in parts)))
         for i in selected:
             p=plate[i]; plate[i]=Placement(p.tag,round(p.x+dx,6),round(p.y+dy,6))
         self.sync_selection()
@@ -264,7 +271,7 @@ class PlateEditor(QDialog):
         xmin=min(p.x for p in parts); xmax=max(p.x for p in parts)
         ymin=min(p.y for p in parts); ymax=max(p.y for p in parts)
         if mode=='bed_center':
-            self.translate_selected((s.bed_width-s.footprint-xmin-xmax)/2,(s.bed_depth-s.footprint-ymin-ymax)/2); return
+            self.translate_selected((s.bed_width-s.footprint-xmin-xmax)/2,(s.bed_depth+s.bed_front_reserve-s.footprint-ymin-ymax)/2); return
         if mode.startswith('distribute'):
             if len(indices)<3:
                 self.summary.setText('Для равных интервалов выделите не менее трёх меток.'); return
@@ -276,7 +283,7 @@ class PlateEditor(QDialog):
                 plate[i]=Placement(p.tag,value if axis=='x' else p.x,value if axis=='y' else p.y)
         else:
             if len(indices)==1:
-                xmin=ymin=s.bed_margin; xmax=s.bed_width-s.bed_margin-s.footprint; ymax=s.bed_depth-s.bed_margin-s.footprint
+                xmin=s.bed_margin; ymin=s.bed_margin+s.bed_front_reserve; xmax=s.bed_width-s.bed_margin-s.footprint; ymax=s.bed_depth-s.bed_margin-s.footprint
             for i in indices:
                 p=plate[i]
                 x={'left':xmin,'right':xmax,'center_x':(xmin+xmax)/2}.get(mode,p.x)

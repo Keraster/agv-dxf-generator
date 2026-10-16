@@ -16,6 +16,25 @@ class ProductTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_h2d_preset_and_tower_coordinates_persist(self):
+        with tempfile.TemporaryDirectory() as td:
+            store=SettingsStore(Path(td)/'settings.json')
+            w=MainWindow(store=store)
+            self.assertEqual(w.settings().bed_width,300)
+            self.assertEqual(w.settings().bed_origin_x,25)
+            self.assertEqual(w.settings().bed_front_reserve,50)
+            self.assertTrue(w.settings().tower_position)
+            w.tower_x.setValue(50); w.close()
+            w=MainWindow(store=SettingsStore(store.path))
+            self.assertEqual(w.settings().tower_x,50)
+            w.h2d_preset_button.click()
+            self.assertEqual(w.settings().tower_x,42)
+            self.assertEqual(w.settings().tower_y,8)
+            self.assertTrue(w.settings().face_down)
+            w.plate_layout.setChecked(True); w.bed_front_reserve.setValue(20); w.refresh()
+            self.assertIsNone(w.plan)
+            w.close()
+
     def test_restart_preserves_workspace_settings_drafts_and_issued_numbers(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); output = root/'results'; config = root/'settings.json'
@@ -124,7 +143,7 @@ class ProductTests(unittest.TestCase):
             self.assertEqual(w.settings().tags_per_plate,3); w.close()
             w=MainWindow(store=SettingsStore(path))
             self.assertEqual(w.settings().tags_per_plate,3)
-            w.tags_per_plate.setValue(5); w.refresh(); self.assertIsNone(w.plan)
+            w.tags_per_plate.setValue(10); w.refresh(); self.assertIsNone(w.plan)
             w.tags_per_plate.setValue(0); w.refresh(); self.assertIsNotNone(w.plan); w.close()
 
 

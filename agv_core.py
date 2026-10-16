@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.8.3"
+VERSION = "2.9.0"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -86,6 +86,12 @@ class LabelSettings:
     tag_stroke: float = 0.0
     xy_stroke: float = 0.0
     axis_width: float = 0.2
+    bed_origin_x: float = 0.0
+    bed_front_reserve: float = 0.0
+    tower_position: bool = False
+    tower_x: float = 42.0
+    tower_y: float = 8.0
+    tower_width: float = 45.0
 
     @property
     def without_base(self):
@@ -115,7 +121,18 @@ class LabelSettings:
     def has_3d(self):
         return any(kind in self.formats for kind in ('STEP','3MF','STL'))
 
+    def validate_tower(self, plate=False):
+        if not self.tower_position:
+            return
+        tx, ty, tw = self.tower_x, self.tower_y, self.tower_width
+        if not all(math.isfinite(v) for v in (tx,ty,tw)) or not (28 <= tx and 10 <= tw <= 100 and tx+tw <= 322 and 5 <= ty < 315):
+            raise UserError('Башня очистки с каймой 3 мм: X ≥ 28, X + ширина ≤ 322, Y от 5 до 315 мм; ширина 10–100 мм.')
+        if plate and ty+42 > self.bed_front_reserve:
+            raise UserError('Увеличьте резерв спереди: минимум Y башни + 42 мм. Фактическую глубину башни проверьте после нарезки.')
+
     def validate(self):
+        if '3MF' in self.formats:
+            self.validate_tower(self.plate_layout)
         if any(not math.isfinite(v) or not -.05 <= v <= .3 for v in (self.tag_stroke,self.xy_stroke)):
             raise UserError('Изменение толщины штриха TAG и X/Y: от −0,05 до +0,30 мм.')
         if not math.isfinite(self.axis_width) or not .1 <= self.axis_width <= .8:

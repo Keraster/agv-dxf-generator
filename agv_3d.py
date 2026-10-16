@@ -187,7 +187,7 @@ def write_stl(path: Path, mesh: Mesh, name: str):
         file.write(data.tobytes())
 
 
-def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=None):
+def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=None, settings=None):
     model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
     ET.SubElement(model, "metadata", name="Title").text = title or f"TAG {tag:08d}"
     # Bambu uses the Application prefix to enable its project/part metadata.
@@ -270,6 +270,15 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
         bounds = np.vstack([m.vertices for m in meshes])
         if bounds[:,0].max() < 240:
             profile['wipe_tower_x'] = ['245']
+    if settings is not None and settings.tower_position:
+        # Bambu stores tower origins in physical bed coordinates, not editor coordinates.
+        tx, ty, tw = settings.tower_x, settings.tower_y, settings.tower_width
+        settings.validate_tower(title is not None)
+        profile['wipe_tower_x'] = [f'{tx:g}']
+        profile['wipe_tower_y'] = [f'{ty:g}']
+        profile['prime_tower_width'] = f'{tw:g}'
+        profile['wipe_tower_rotation_angle'] = '0'
+        profile['prime_tower_brim_width'] = '3'
     # Align layer boundaries with the colour interface and overall height.
     ranges = ET.Element('objects')
     range_object = ET.SubElement(ranges, 'object', id='1')
@@ -321,7 +330,7 @@ def export_print_files(folder: Path, tag: int, settings: LabelSettings, grouped:
         if 'STL' in formats:
             for mesh,(name,suffix,_) in zip(meshes,specs):
                 write_stl(target('STL',stem+'_'+suffix+'.stl'),mesh,name)
-        if '3MF' in formats: write_3mf(target('3MF',stem+'.3mf'),tag,meshes,specs=specs)
+        if '3MF' in formats: write_3mf(target('3MF',stem+'.3mf'),tag,meshes,specs=specs,settings=settings)
     if 'STEP' in formats:
         from agv_step import export_step_file
         export_step_file(target('STEP',stem+'.step'),tag,settings)

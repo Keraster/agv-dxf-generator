@@ -1,5 +1,5 @@
 """Rectangular, centred print-bed layouts. Coordinates are millimetres from lower left."""
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from math import floor, ceil, isfinite
 from pathlib import Path
 
@@ -10,6 +10,13 @@ from shapely.geometry import MultiPolygon, box
 from agv_core import UserError, polygons
 
 
+# Coordinates in the editor are local to this useful rectangle. Exports add X=25.
+H2D_PRESET = dict(bed_width=300.0, bed_depth=320.0, bed_margin=2.0,
+                 bed_gap=2.0, bed_origin_x=25.0, bed_front_reserve=50.0,
+                 tower_position=True, tower_x=42.0, tower_y=8.0, tower_width=45.0,
+                 tags_per_plate=0)
+
+
 @dataclass(frozen=True)
 class Placement:
     tag: int
@@ -18,15 +25,17 @@ class Placement:
 
 
 def capacity(settings):
-    values = (settings.bed_width, settings.bed_depth, settings.bed_margin, settings.bed_gap)
+    values = (settings.bed_width, settings.bed_depth, settings.bed_margin, settings.bed_gap, settings.bed_origin_x, settings.bed_front_reserve)
     if not all(isfinite(v) for v in values):
         raise UserError('Параметры стола должны быть конечными числами.')
     if not 20 <= settings.bed_width <= 2000 or not 20 <= settings.bed_depth <= 2000:
         raise UserError('Ширина и глубина стола должны быть от 20 до 2000 мм.')
     if not 0 <= settings.bed_margin <= 500 or not .1 <= settings.bed_gap <= 100:
         raise UserError('Отступ от края: 0–500 мм; зазор между метками: 0,1–100 мм.')
+    if not 0 <= settings.bed_origin_x <= 2000 or not 0 <= settings.bed_front_reserve < settings.bed_depth:
+        raise UserError('Смещение X и резерв спереди должны быть неотрицательными; резерв меньше глубины стола.')
     columns = floor((settings.bed_width-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.footprint+settings.bed_gap))
-    rows = floor((settings.bed_depth-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.footprint+settings.bed_gap))
+    rows = floor((settings.bed_depth-settings.bed_front_reserve-2*settings.bed_margin+settings.bed_gap+1e-9)/(settings.footprint+settings.bed_gap))
     if columns < 1 or rows < 1:
         raise UserError('Метка не помещается на стол с заданным отступом. Измените размеры стола, отступ или размер метки.')
     if type(settings.tags_per_plate) is not int or not 0 <= settings.tags_per_plate <= 5000:
@@ -43,6 +52,8 @@ def layout(tags, settings):
         group = tags[start:start+count]
         used_rows = ceil(len(group)/columns)
         y0 = (settings.bed_depth-(used_rows*settings.footprint+(used_rows-1)*settings.bed_gap))/2
+        if settings.bed_front_reserve:
+            y0 = settings.bed_depth-settings.bed_margin-(used_rows*settings.footprint+(used_rows-1)*settings.bed_gap)
         plate = []
         for r in range(used_rows):
             row_tags = group[r*columns:(r+1)*columns]
@@ -79,7 +90,7 @@ def validate_layout(plates, tags, settings):
             if not all(isfinite(v) for v in (p.x, p.y)):
                 raise UserError(f'Стол {number}: координаты должны быть конечными числами.')
             m = settings.bed_margin
-            if (p.x < m-1e-7 or p.y < m-1e-7 or
+            if (p.x < m-1e-7 or p.y < m+settings.bed_front_reserve-1e-7 or
                     p.x+settings.footprint > settings.bed_width-m+1e-7 or
                     p.y+settings.footprint > settings.bed_depth-m+1e-7):
                 raise UserError(f'Стол {number}: TAG {p.tag:08d} выходит за рабочую область с отступом.')
@@ -95,6 +106,9 @@ def export_plate(folder, number, placements, settings, progress=None):
     from agv_3d import Mesh, create_meshes, write_3mf, write_stl, part_bottom
     from agv_step import export_step_assembly, label_solids
     from agv_mount import part_specs, mount_solid
+    # Translate once for all formats; manifests retain local editor coordinates.
+    local_placements = placements
+    placements = [replace(p, x=p.x+settings.bed_origin_x) for p in placements]
     specs=part_specs(settings); formats=settings.formats
     stem=f'PLATE_{number:04d}'; files=[]
     for kind in ('3MF','STL','STEP'):
@@ -108,7 +122,7 @@ def export_plate(folder, number, placements, settings, progress=None):
                 faces[i].append(mesh.faces+offsets[i]); offsets[i]+=len(mesh.vertices)
         meshes=tuple(Mesh(np.vstack(v),np.vstack(f)) for v,f in zip(vertices,faces))
         if '3MF' in formats:
-            file=f'3MF/{stem}.3mf'; write_3mf(folder/file,0,meshes,title=stem,specs=specs); files.append(file)
+            file=f'3MF/{stem}.3mf'; write_3mf(folder/file,0,meshes,title=stem,specs=specs,settings=settings); files.append(file)
         if 'STL' in formats:
             for mesh,(name,suffix,_) in zip(meshes,specs):
                 file=f'STL/{stem}_{suffix}.stl'; write_stl(folder/file,mesh,name); files.append(file)
@@ -129,4 +143,4 @@ def export_plate(folder, number, placements, settings, progress=None):
             solids += (compound,)
         file=f'STEP/{stem}.step'; export_step_assembly(folder/file,stem,solids,specs); files.append(file)
     if progress: progress()
-    return {'number':number,'placements':[asdict(p) for p in placements],'files':files}
+    return {'number':number,'placements':[asdict(p) for p in local_placements],'origin_x':settings.bed_origin_x,'files':files}
