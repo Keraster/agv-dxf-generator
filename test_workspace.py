@@ -26,6 +26,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(capacity(self.settings(container_mode=True)),(2,2))
         bad=[list(p) for p in plates]; bad[0][0]=replace(bad[0][0],y=10)
         with self.assertRaises(UserError): validate_layout(bad,range(10),s)
+        # Bambu can change the tower position after import/material sync.
+        # Y=15 reaches the row beginning at Y=53 once its brim is included.
+        with self.assertRaises(UserError): layout(range(9),replace(s,tower_y=15))
 
     @unittest.skipUnless(BAMBU.is_file(),'Bambu CLI not installed')
     def test_nine_tag_plate_and_tower_slice_without_conflicts(self):
