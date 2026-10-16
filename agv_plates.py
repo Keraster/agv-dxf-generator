@@ -13,7 +13,7 @@ from agv_core import UserError, polygons
 # Coordinates in the editor are local to this useful rectangle. Exports add X=25.
 H2D_PRESET = dict(bed_width=300.0, bed_depth=320.0, bed_margin=2.0,
                  bed_gap=2.0, bed_origin_x=25.0, bed_front_reserve=50.0,
-                 tower_position=True, tower_x=42.0, tower_y=8.0, tower_width=45.0,
+                 tower_position=True, tower_x=42.0, tower_y=8.0, tower_width=45.0, tower_depth=40.0,
                  tags_per_plate=0)
 
 
@@ -61,7 +61,7 @@ def layout(tags, settings):
             for c, tag in enumerate(row_tags):
                 plate.append(Placement(tag, x0+c*(settings.footprint+settings.bed_gap), y0+r*(settings.footprint+settings.bed_gap)))
         result.append(plate)
-    return result
+    return validate_layout(result,tags,settings) if result else result
 
 
 def plate_shapes(placements, settings):
@@ -75,10 +75,23 @@ def plate_shapes(placements, settings):
     return tuple(MultiPolygon(bucket) for bucket in parts)
 
 
+def tower_shape(settings):
+    """Conservative user-defined envelope, including the exported 3 mm brim."""
+    x=settings.tower_x-settings.bed_origin_x
+    return box(x-3,settings.tower_y-3,x+settings.tower_width+3,
+               settings.tower_y+settings.tower_depth+3)
+
+
 def validate_layout(plates, tags, settings):
     """Validate the complete edited batch before any export files are written."""
     columns, rows = capacity(settings)
     limit = settings.tags_per_plate or columns*rows
+    tower = None
+    if settings.tower_position:
+        settings.validate_tower(True)
+        tower = tower_shape(settings)
+        if not box(0,0,settings.bed_width,settings.bed_depth).covers(tower):
+            raise UserError('Башня с каймой выходит за рабочую область.')
     actual = [p.tag for plate in plates for p in plate]
     if not plates or len(actual) != len(set(actual)) or set(actual) != set(tags):
         raise UserError('Размещение должно содержать каждую метку партии ровно один раз.')
@@ -95,6 +108,8 @@ def validate_layout(plates, tags, settings):
                     p.y+settings.footprint > settings.bed_depth-m+1e-7):
                 raise UserError(f'Стол {number}: TAG {p.tag:08d} выходит за рабочую область с отступом.')
             shape = box(p.x, p.y, p.x+settings.footprint, p.y+settings.footprint)
+            if tower is not None and (tower.intersects(shape) or tower.distance(shape) < settings.bed_gap-1e-7):
+                raise UserError(f'Стол {number}: башня пересекается с TAG {p.tag:08d} или зазор меньше {settings.bed_gap:g} мм.')
             for other, other_tag in shapes:
                 if shape.distance(other) < settings.bed_gap-1e-7:
                     raise UserError(f'Стол {number}: между TAG {other_tag:08d} и TAG {p.tag:08d} нужен зазор {settings.bed_gap:g} мм.')
@@ -106,6 +121,8 @@ def export_plate(folder, number, placements, settings, progress=None):
     from agv_3d import Mesh, create_meshes, write_3mf, write_stl, part_bottom
     from agv_step import export_step_assembly, label_solids
     from agv_mount import part_specs, mount_solid
+    if settings.tower_position:
+        validate_layout([placements],[p.tag for p in placements],settings)
     # Translate once for all formats; manifests retain local editor coordinates.
     local_placements = placements
     placements = [replace(p, x=p.x+settings.bed_origin_x) for p in placements]

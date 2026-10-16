@@ -29,7 +29,7 @@ class WorkspaceTests(unittest.TestCase):
 
     @unittest.skipUnless(BAMBU.is_file(),'Bambu CLI not installed')
     def test_nine_tag_plate_and_tower_slice_without_conflicts(self):
-        s=self.settings()
+        s=replace(self.settings(),tower_x=80)
         with tempfile.TemporaryDirectory() as td:
             folder=Path(td)
             export_plate(folder,1,layout(range(101,110),s)[0],s)
@@ -41,7 +41,7 @@ class WorkspaceTests(unittest.TestCase):
             with zipfile.ZipFile(folder/'sliced.3mf') as z:
                 p=json.loads(z.read('Metadata/project_settings.config'))
                 self.assertEqual(p['filament_map_mode'],'Manual')
-                self.assertEqual(p['wipe_tower_x'],['42'])
+                self.assertEqual(p['wipe_tower_x'],['80'])
                 self.assertEqual(p['wipe_tower_y'],['8'])
             # Native slicing includes collision checks for the computed tower geometry.
             stats=json.loads((folder/'result.json').read_text())

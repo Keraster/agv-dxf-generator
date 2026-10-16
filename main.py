@@ -371,7 +371,7 @@ class MainWindow(QMainWindow):
         self.face_down=QCheckBox("Рисунком к столу")
         self.face_down.setToolTip("Перевернуть объёмные модели на 180°: рисунок снизу, база сверху. Применяется и к отдельным меткам, и к столам.")
         printer_form.addRow(self.face_down)
-        for name,label,maximum,minimum in (("bed_width","Ширина",2000,20),("bed_depth","Глубина",2000,20),("bed_margin","Отступ от края",500,0),("bed_gap","Зазор между метками",100,.1),("bed_origin_x","Начало рабочей области X",2000,0),("bed_front_reserve","Резерв спереди под башню",500,0),("tower_x","Башня: X на принтере",322,28),("tower_y","Башня: Y на принтере",314,5),("tower_width","Ширина башни",100,10)):
+        for name,label,maximum,minimum in (("bed_width","Ширина",2000,20),("bed_depth","Глубина",2000,20),("bed_margin","Отступ от края",500,0),("bed_gap","Зазор между метками",100,.1),("bed_origin_x","Начало рабочей области X",2000,0),("bed_front_reserve","Резерв спереди под башню",500,0),("tower_x","Башня: X на принтере",322,28),("tower_y","Башня: Y на принтере",314,5),("tower_width","Ширина башни",100,10),("tower_depth","Глубина зоны башни",300,10)):
             control=QDoubleSpinBox(); control.setRange(minimum,maximum); control.setDecimals(2)
             control.setValue(getattr(LabelSettings(),name)); control.setSuffix(" мм")
             setattr(self,name,control); printer_form.addRow(label,control)
@@ -441,7 +441,7 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("Помощь")
         help_menu.addAction("Инструкция", self.show_help).setShortcut('F1')
         help_menu.addAction("О программе", self.show_about)
-        for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap,self.tags_per_plate,self.bed_origin_x,self.bed_front_reserve,self.tower_x,self.tower_y,self.tower_width):
+        for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap,self.tags_per_plate,self.bed_origin_x,self.bed_front_reserve,self.tower_x,self.tower_y,self.tower_width,self.tower_depth):
             control.valueChanged.connect(self.schedule_refresh)
         for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down,self.tower_position):
             control.toggled.connect(self.schedule_refresh)
@@ -482,7 +482,7 @@ class MainWindow(QMainWindow):
                    'white_thickness': self.white_thickness, 'tag_stroke':self.tag_stroke, 'xy_stroke':self.xy_stroke, 'axis_width':self.axis_width,
                    'bed_width': self.bed_width, 'bed_depth': self.bed_depth,
                    'bed_margin': self.bed_margin, 'bed_gap': self.bed_gap,
-                   **{name:getattr(self,name) for name in ('bed_origin_x','bed_front_reserve','tower_x','tower_y','tower_width')}}
+                   **{name:getattr(self,name) for name in ('bed_origin_x','bed_front_reserve','tower_x','tower_y','tower_width','tower_depth')}}
         for name, control in numbers.items():
             value = geometry.get(name)
             if type(value) in (int, float) and control.minimum() <= value <= control.maximum():
@@ -580,6 +580,9 @@ class MainWindow(QMainWindow):
         if self.plan and self.settings().plate_layout:
             dialog=plate_dialog(self, self.plan.tags, self.settings(),self.current_plates())
             if dialog.exec():
+                for name in ('tower_x','tower_y','tower_depth'):
+                    control=getattr(self,name); control.blockSignals(True)
+                    control.setValue(getattr(dialog.settings,name)); control.blockSignals(False)
                 self.custom_layout={'context': self.layout_context(),
                                     'plates': [[asdict(p) for p in plate] for plate in dialog.plates]}
                 self.layout_notice=''
@@ -588,7 +591,7 @@ class MainWindow(QMainWindow):
     def layout_context(self):
         s=self.settings()
         return {'tags': list(self.plan.tags), 'output': str(self.accounting_folder()),
-                'geometry': [s.footprint,s.bed_width,s.bed_depth,s.bed_margin,s.bed_gap,s.tags_per_plate,s.bed_origin_x,s.bed_front_reserve,s.tower_position,s.tower_x,s.tower_y,s.tower_width]}
+                'geometry': [s.footprint,s.bed_width,s.bed_depth,s.bed_margin,s.bed_gap,s.tags_per_plate,s.bed_origin_x,s.bed_front_reserve,s.tower_position,s.tower_x,s.tower_y,s.tower_width,s.tower_depth]}
 
     def current_plates(self):
         s=self.settings()
@@ -705,7 +708,7 @@ class MainWindow(QMainWindow):
                              self.container_mode.isChecked(),self.mount_gap.value(),self.mount_height.value(),
                              tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())),self.mount_thickness.value(),self.container_no_base.isChecked(),self.tag_stroke.value(),self.xy_stroke.value(),self.axis_width.value(),
                              bed_origin_x=self.bed_origin_x.value(),bed_front_reserve=self.bed_front_reserve.value(),
-                             tower_position=self.tower_position.isChecked(),tower_x=self.tower_x.value(),tower_y=self.tower_y.value(),tower_width=self.tower_width.value())
+                             tower_position=self.tower_position.isChecked(),tower_x=self.tower_x.value(),tower_y=self.tower_y.value(),tower_width=self.tower_width.value(),tower_depth=self.tower_depth.value())
 
     def refresh(self):
         self.debounce.stop()

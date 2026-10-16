@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.9.0"
+VERSION = "2.9.1"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -92,6 +92,7 @@ class LabelSettings:
     tower_x: float = 42.0
     tower_y: float = 8.0
     tower_width: float = 45.0
+    tower_depth: float = 40.0
 
     @property
     def without_base(self):
@@ -127,8 +128,8 @@ class LabelSettings:
         tx, ty, tw = self.tower_x, self.tower_y, self.tower_width
         if not all(math.isfinite(v) for v in (tx,ty,tw)) or not (28 <= tx and 10 <= tw <= 100 and tx+tw <= 322 and 5 <= ty < 315):
             raise UserError('Башня очистки с каймой 3 мм: X ≥ 28, X + ширина ≤ 322, Y от 5 до 315 мм; ширина 10–100 мм.')
-        if plate and ty+42 > self.bed_front_reserve:
-            raise UserError('Увеличьте резерв спереди: минимум Y башни + 42 мм. Фактическую глубину башни проверьте после нарезки.')
+        if not math.isfinite(self.tower_depth) or not 10 <= self.tower_depth <= 300 or ty+self.tower_depth+3 > 320:
+            raise UserError('Глубина зоны башни: 10–300 мм; башня с каймой 3 мм должна помещаться на стол.')
 
     def validate(self):
         if '3MF' in self.formats:

@@ -1,9 +1,11 @@
+from dataclasses import replace
+from shapely.geometry import Point
 from PySide6.QtCore import Qt, QRectF, Signal, QEvent
 from PySide6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QSpinBox, QWidget,
     QHBoxLayout, QComboBox, QDoubleSpinBox, QPushButton, QDialogButtonBox, QCheckBox, QLineEdit)
 
-from agv_plates import layout, capacity, Placement, validate_layout
+from agv_plates import layout, capacity, Placement, validate_layout, tower_shape
 from agv_core import UserError
 
 
@@ -37,6 +39,11 @@ class PlatePreview(QWidget):
         if event.button() != Qt.LeftButton: return
         self.setFocus()
         x,y=self.point_mm(event.position())
+        s=self.settings
+        if s.tower_position and tower_shape(s).covers(Point(x,y)):
+            self.selected.emit(-1,False)
+            self.drag_offset=(x-(s.tower_x-s.bed_origin_x),y-s.tower_y)
+            self.drag_started.emit(); self.update(); return
         for i,p in reversed(list(enumerate(self.plates[self.index]))):
             if p.x <= x <= p.x+self.settings.footprint and p.y <= y <= p.y+self.settings.footprint:
                 toggle=bool(event.modifiers() & Qt.ControlModifier)
@@ -49,6 +56,8 @@ class PlatePreview(QWidget):
         if self.drag_offset is None: return
         x,y=self.point_mm(event.position()); dx,dy=self.drag_offset
         s=self.settings; m=s.bed_margin
+        if self.selection == -1:
+            self.moved.emit(round(x-dx,2),round(y-dy,2)); return
         self.moved.emit(round(max(m,min(x-dx,s.bed_width-m-s.footprint)),2),
                         round(max(m+s.bed_front_reserve,min(y-dy,s.bed_depth-m-s.footprint)),2))
 
@@ -79,8 +88,11 @@ class PlatePreview(QWidget):
             p.setBrush(QColor('#fff2cc')); p.setPen(Qt.NoPen)
             p.drawRect(QRectF(left,top+(s.bed_depth-s.bed_front_reserve)*scale,s.bed_width*scale,s.bed_front_reserve*scale))
         if s.tower_position:
-            rect=QRectF(left+(s.tower_x-s.bed_origin_x)*scale,top+(s.bed_depth-s.tower_y-40)*scale,s.tower_width*scale,40*scale)
-            p.setBrush(QColor('#aaaaaa')); p.setPen(QColor('#555555')); p.drawRect(rect)
+            rect=QRectF(left+(s.tower_x-s.bed_origin_x)*scale,top+(s.bed_depth-s.tower_y-s.tower_depth)*scale,s.tower_width*scale,s.tower_depth*scale)
+            p.setBrush(QColor('#cddfff' if self.selection == -1 else '#aaaaaa')); p.setPen(QPen(QColor('#2458c8'),3 if self.selection == -1 else 1)); p.drawRect(rect)
+            envelope=tower_shape(s).bounds
+            p.setBrush(Qt.NoBrush); p.setPen(QPen(QColor('#999999'),1,Qt.DashLine))
+            p.drawRect(QRectF(left+envelope[0]*scale,top+(s.bed_depth-envelope[3])*scale,(envelope[2]-envelope[0])*scale,(envelope[3]-envelope[1])*scale))
             p.drawText(rect,Qt.AlignCenter,'Башня*')
         for i,part in enumerate(self.plates[self.index]):
             rect=QRectF(left+part.x*scale,top+(s.bed_depth-part.y-s.footprint)*scale,s.footprint*scale,s.footprint*scale)
@@ -99,7 +111,7 @@ class PlateEditor(QDialog):
         self.undo_stack=[]; self.redo_stack=[]; self.drag_before=None
         self.setWindowTitle('Редактор размещения на столах'); self.resize(880,min(870,self.screen().availableGeometry().height()-60))
         ui=QVBoxLayout(self)
-        hint=QLabel('Ctrl + клик — несколько меток; Ctrl+A на столе — все. Стрелки — 1 мм, Shift — 10 мм, Alt — 0,1 мм.\nX/Y — левый нижний угол активной метки. Начало координат — левый нижний угол рабочей области. * Глубина башни условная (40 мм), точную вычисляет слайсер.')
+        hint=QLabel('Ctrl + клик — несколько меток; Ctrl+A на столе — все. Стрелки — 1 мм, Shift — 10 мм, Alt — 0,1 мм.\nБашня выбирается кликом или в списке. X/Y — от рабочей области; для башни — от стола принтера. Начало координат — левый нижний угол рабочей области. * Проверяется заданная зона башни с каймой 3 мм. Точную форму вычисляет слайсер. Позиция башни общая для всех столов.')
         hint.setWordWrap(True); ui.addWidget(hint)
         history=QHBoxLayout(); ui.addLayout(history)
         self.undo_button=QPushButton('Отменить · Ctrl+Z'); self.redo_button=QPushButton('Повторить · Ctrl+Y')
@@ -162,25 +174,35 @@ class PlateEditor(QDialog):
         self.preview.index=value-1
         self.tag_selector.blockSignals(True); self.tag_selector.clear()
         self.tag_selector.addItems([f'TAG {p.tag:08d}' for p in self.plates[value-1]])
+        if self.settings.tower_position: self.tag_selector.addItem('Башня очистки (все столы)')
         self.tag_selector.blockSignals(False); self.select_tag(0)
 
     def select_tag(self, index):
         if index < 0: return
+        if index == len(self.plates[self.preview.index]): index=-1
         self.preview.selection=index
         self.preview.selections={index}
         self.sync_selection()
 
     def sync_selection(self):
         index=self.preview.selection
-        self.tag_selector.blockSignals(True); self.tag_selector.setCurrentIndex(index); self.tag_selector.blockSignals(False)
+        self.tag_selector.blockSignals(True); self.tag_selector.setCurrentIndex(len(self.plates[self.preview.index]) if index == -1 else index); self.tag_selector.blockSignals(False)
+        tower=index == -1
+        self.align_button.setEnabled(not tower)
         p=self.plates[self.preview.index][index]
-        for control,value in ((self.x,p.x),(self.y,p.y)):
+        self.x.blockSignals(True)
+        self.x.setMaximum(self.settings.bed_width+self.settings.bed_origin_x if tower else self.settings.bed_width)
+        self.x.blockSignals(False)
+        for control,value in ((self.x,self.settings.tower_x if tower else p.x),(self.y,self.settings.tower_y if tower else p.y)):
             control.blockSignals(True); control.setValue(value); control.blockSignals(False)
-        self.selection_label.setText(f'Выбрано: {len(self.preview.selections)}')
+        self.selection_label.setText('Башня · все столы' if tower else f'Выбрано: {len(self.preview.selections)}')
         self.preview.update(); self.validate()
 
     def pick_tag(self,index,toggle=False):
+        if index == -1:
+            self.preview.selection=-1; self.preview.selections={-1}; self.sync_selection(); return
         selected=self.preview.selections
+        if -1 in selected: selected.clear(); selected.add(index)
         if toggle:
             if index in selected and len(selected)>1: selected.remove(index)
             else: selected.add(index)
@@ -191,14 +213,15 @@ class PlateEditor(QDialog):
         self.sync_selection()
 
     def select_all(self):
+        self.preview.selection=0
         self.preview.selections=set(range(len(self.plates[self.preview.index])))
         self.sync_selection(); self.preview.setFocus()
 
     def snapshot(self):
-        return ([list(p) for p in self.plates], self.preview.index, self.preview.selection, set(self.preview.selections))
+        return ([list(p) for p in self.plates], self.preview.index, self.preview.selection, set(self.preview.selections), self.settings)
 
     def record(self,before):
-        if before[0] != self.plates:
+        if before[0] != self.plates or before[4] != self.settings:
             self.undo_stack.append(before); self.undo_stack=self.undo_stack[-100:]; self.redo_stack.clear()
         self.update_history()
 
@@ -206,7 +229,8 @@ class PlateEditor(QDialog):
         self.undo_button.setEnabled(bool(self.undo_stack)); self.redo_button.setEnabled(bool(self.redo_stack))
 
     def restore(self,state):
-        plates,index,primary,selected=state
+        plates,index,primary,selected,settings=state
+        self.settings=settings; self.preview.settings=settings
         self.plates=[list(p) for p in plates]; self.preview.plates=self.plates
         self.selector.blockSignals(True); self.selector.setValue(index+1); self.selector.blockSignals(False)
         self.select_plate(index+1); self.preview.selection=primary; self.preview.selections=set(selected)
@@ -241,10 +265,21 @@ class PlateEditor(QDialog):
     def drag_move(self,x,y):
         if self.snap.isChecked():
             step=self.grid.value(); x=round(x/step)*step; y=round(y/step)*step
+        if self.preview.selection == -1:
+            self.move_tower(x+self.settings.bed_origin_x,y,record=False); return
         p=self.plates[self.preview.index][self.preview.selection]
         self.translate_selected(x-p.x,y-p.y,clamp=True,record=False)
 
+    def move_tower(self,x,y,record=True):
+        before=self.snapshot()
+        self.settings=replace(self.settings,tower_x=round(x,6),tower_y=round(y,6))
+        self.preview.settings=self.settings
+        self.sync_selection()
+        if record: self.record(before)
+
     def nudge(self,dx,dy):
+        if self.preview.selection == -1:
+            self.move_tower(self.settings.tower_x+dx,self.settings.tower_y+dy); return
         self.translate_selected(dx,dy,clamp=True)
 
     def translate_selected(self,dx,dy,clamp=False,record=True):
@@ -262,6 +297,8 @@ class PlateEditor(QDialog):
         self.move_selected(self.x.value(),self.y.value())
 
     def move_selected(self, x, y):
+        if self.preview.selection == -1:
+            self.move_tower(x,y); return
         p=self.plates[self.preview.index][self.preview.selection]
         self.translate_selected(x-p.x,y-p.y)
 
@@ -305,7 +342,10 @@ class PlateEditor(QDialog):
 
     def reset_layout(self):
         before=self.snapshot()
-        self.plates=layout(self.tags,self.settings); self.preview.plates=self.plates
+        try: plates=layout(self.tags,self.settings)
+        except UserError as exc:
+            self.summary.setText(str(exc)); return
+        self.plates=plates; self.preview.plates=self.plates
         self.select_plate(self.selector.value())
         self.record(before)
 
