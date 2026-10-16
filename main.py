@@ -363,6 +363,9 @@ class MainWindow(QMainWindow):
         self.plate_layout=QCheckBox("Сохранять сборки на столах")
         self.plate_layout.setToolTip("Дополнительно к отдельным меткам создать STEP, 3MF и STL каждого заполненного стола.")
         printer_form.addRow(self.plate_layout)
+        self.plates_only=QCheckBox("Только сборки столов — без отдельных TAG")
+        self.plates_only.setToolTip("Сохранять только PLATE в выбранных форматах STEP, 3MF, STL. Отдельные TAG и DXF не создаются; номера всех меток учитываются.")
+        printer_form.addRow(self.plates_only)
         self.tags_per_plate=QSpinBox(); self.tags_per_plate.setRange(0,5000)
         self.tags_per_plate.setSpecialValueText("Авто (максимум)")
         self.tags_per_plate.setAccessibleName("Меток на одном plate")
@@ -443,7 +446,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction("О программе", self.show_about)
         for control in (self.count,self.start,self.size,self.code_size,self.pitch,self.radius,self.base_thickness,self.white_thickness,self.bed_width,self.bed_depth,self.bed_margin,self.bed_gap,self.tags_per_plate,self.bed_origin_x,self.bed_front_reserve,self.tower_x,self.tower_y,self.tower_width,self.tower_depth):
             control.valueChanged.connect(self.schedule_refresh)
-        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down,self.tower_position):
+        for control in (self.axes,self.frame,self.caption,self.fill,self.fill_voids,self.continue_numbers,self.export_3d,self.plate_layout,self.face_down,self.tower_position,self.plates_only):
             control.toggled.connect(self.schedule_refresh)
         self.output.textChanged.connect(self.schedule_refresh)
         self.manual.textChanged.connect(self.manual_changed)
@@ -490,7 +493,7 @@ class MainWindow(QMainWindow):
         per_plate = geometry.get('tags_per_plate', 0)
         if type(per_plate) is int and 0 <= per_plate <= 5000:
             self.tags_per_plate.setValue(per_plate)
-        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down', 'tower_position'):
+        for name in ('axes', 'frame', 'caption', 'fill', 'fill_voids', 'export_3d', 'plate_layout', 'face_down', 'tower_position', 'plates_only'):
             if type(geometry.get(name)) is bool:
                 getattr(self, name).setChecked(geometry[name])
         self.container_mode.setChecked(geometry.get('container_mode') is True)
@@ -708,7 +711,7 @@ class MainWindow(QMainWindow):
                              self.container_mode.isChecked(),self.mount_gap.value(),self.mount_height.value(),
                              tuple(kind for kind,c in self.format_checks.items() if c.isChecked() and (kind=='DXF' or self.export_3d.isChecked())),self.mount_thickness.value(),self.container_no_base.isChecked(),self.tag_stroke.value(),self.xy_stroke.value(),self.axis_width.value(),
                              bed_origin_x=self.bed_origin_x.value(),bed_front_reserve=self.bed_front_reserve.value(),
-                             tower_position=self.tower_position.isChecked(),tower_x=self.tower_x.value(),tower_y=self.tower_y.value(),tower_width=self.tower_width.value(),tower_depth=self.tower_depth.value())
+                             tower_position=self.tower_position.isChecked(),tower_x=self.tower_x.value(),tower_y=self.tower_y.value(),tower_width=self.tower_width.value(),tower_depth=self.tower_depth.value(),plates_only=self.plates_only.isChecked())
 
     def refresh(self):
         self.debounce.stop()
@@ -723,7 +726,8 @@ class MainWindow(QMainWindow):
         if container: self.face_down.setChecked(True)
         self.face_down.setToolTip('Для тары рисунок всегда ориентирован к столу.' if container else 'Перевернуть объёмные модели рисунком вниз.')
         self.scope_hint.setText('Тара: отдельный учёт в «Метки_тары». Карта и номера обычных меток не учитываются.' if container else 'Обычные метки: карта и текущий учёт.')
-        for kind,c in self.format_checks.items(): c.setEnabled(kind=='DXF' or self.export_3d.isChecked())
+        self.plates_only.setEnabled(self.plate_layout.isChecked())
+        for kind,c in self.format_checks.items(): c.setEnabled((kind=='DXF' and not (self.plate_layout.isChecked() and self.plates_only.isChecked())) or (kind!='DXF' and self.export_3d.isChecked()))
         self.mount_preview.set_settings(self.settings())
         explicit=self.explicit_mode.isChecked()
         for control in (self.count,self.start,self.continue_numbers,self.free_numbers_hint):
@@ -762,7 +766,7 @@ class MainWindow(QMainWindow):
                 columns, rows=plate_capacity(settings)
                 plates=self.current_plates()
                 self.plate_summary.setText(f"На plate: {settings.tags_per_plate or columns*rows} меток. Вместимость стола: {columns*rows}. Столов на партию: {len(plates)}.\nПоследний стол: {len(plates[-1])} меток.")
-                self.plate_summary.setText(self.plate_summary.text()+'\n'+('Ручное размещение.' if self.custom_layout else 'Автоматическое размещение.')+('\n'+self.layout_notice if self.layout_notice else ''))
+                self.plate_summary.setText(self.plate_summary.text()+('\nТолько PLATE: отдельные TAG и DXF не создаются.' if settings.only_plates else '')+'\n'+('Ручное размещение.' if self.custom_layout else 'Автоматическое размещение.')+('\n'+self.layout_notice if self.layout_notice else ''))
                 self.preview_plates_button.setEnabled(True)
             self.table.setRowCount(len(self.plan.tags))
             for row,tag in enumerate(self.plan.tags):
@@ -920,6 +924,7 @@ def main():
     parser.add_argument("--map")
     parser.add_argument("--fill-voids", action="store_true", help="Enable black void filling")
     parser.add_argument("--plate-layout", action="store_true")
+    parser.add_argument("--plates-only", action="store_true")
     parser.add_argument("--tags-per-plate", type=int, default=0)
     parser.add_argument("--face-down", action="store_true")
     parser.add_argument("--mount-thickness", type=float, default=10)
@@ -929,11 +934,12 @@ def main():
     parser.add_argument("--mount-height", type=float, default=50)
     parser.add_argument("--self-check",metavar="OUTPUT_FOLDER")
     args=parser.parse_args()
+    if args.plates_only: args.plate_layout=True
     if args.self_check:
         folder=Path(args.self_check); folder.mkdir(parents=True,exist_ok=True)
         info=read_map(args.map) if args.map else None
         plan=allocate(info,3)
-        check_settings=LabelSettings(mount_thickness=args.mount_thickness,container_no_base=args.no_black_base,container_mode=args.container,mount_gap=args.mount_gap,mount_height=args.mount_height,fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate)
+        check_settings=LabelSettings(mount_thickness=args.mount_thickness,container_no_base=args.no_black_base,container_mode=args.container,mount_gap=args.mount_gap,mount_height=args.mount_height,fill_voids=args.fill_voids,plate_layout=args.plate_layout,face_down=args.face_down,tags_per_plate=args.tags_per_plate,plates_only=args.plates_only)
         check_plates=plate_layouts(plan.tags,check_settings) if args.plate_layout else None
         if check_plates:
             for plate in check_plates:
@@ -946,7 +952,7 @@ def main():
             audit.append({"file":file.name,"errors":len(doc.audit().errors),"units":doc.units,
                           "layers":sorted({e.dxf.layer for e in doc.modelspace()})})
         app=QApplication(sys.argv[:1]); app.setStyle("Fusion"); configure_fonts(app)
-        window=MainWindow(args.map); window.container_mode.setChecked(args.container); window.mount_thickness.setValue(args.mount_thickness); window.container_no_base.setChecked(args.no_black_base); window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
+        window=MainWindow(args.map); window.container_mode.setChecked(args.container); window.mount_thickness.setValue(args.mount_thickness); window.container_no_base.setChecked(args.no_black_base); window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height); window.fill_voids.setChecked(args.fill_voids); window.plate_layout.setChecked(args.plate_layout); window.plates_only.setChecked(args.plates_only); window.face_down.setChecked(args.face_down); window.tags_per_plate.setValue(args.tags_per_plate); window.output.setText(str(folder)); window.refresh(); window.resize(1150,820)
         window.ensurePolished(); app.processEvents()
         screenshot_ok=window.grab().save(str(folder/"packaged-interface.png"))
         layer_previews=[]
@@ -1007,6 +1013,7 @@ def main():
         window.mount_gap.setValue(args.mount_gap); window.mount_height.setValue(args.mount_height)
     if args.fill_voids: window.fill_voids.setChecked(True)
     if args.plate_layout: window.plate_layout.setChecked(True)
+    if args.plates_only: window.plates_only.setChecked(True)
     if args.face_down: window.face_down.setChecked(True)
     if args.tags_per_plate: window.tags_per_plate.setValue(args.tags_per_plate)
     screen=app.primaryScreen().availableGeometry()

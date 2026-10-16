@@ -35,6 +35,22 @@ class ProductTests(unittest.TestCase):
             self.assertIsNone(w.plan)
             w.close()
 
+    def test_plates_only_switch_persistence_and_individual_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            store=SettingsStore(Path(td)/'settings.json')
+            w=MainWindow(store=store); w.output.setText(str(Path(td)/'results'))
+            self.assertFalse(w.plates_only.isChecked())
+            w.plate_layout.setChecked(True); w.plates_only.setChecked(True); w.refresh()
+            self.assertTrue(w.settings().only_plates)
+            self.assertNotIn('DXF',w.settings().formats)
+            self.assertFalse(w.format_checks['DXF'].isEnabled()); w.close()
+            w=MainWindow(store=SettingsStore(store.path))
+            self.assertTrue(w.settings().only_plates)
+            w.plate_layout.setChecked(False); w.refresh()
+            self.assertFalse(w.settings().only_plates)
+            self.assertIn('DXF',w.settings().formats)
+            self.assertFalse(w.plates_only.isEnabled()); w.close()
+
     def test_restart_preserves_workspace_settings_drafts_and_issued_numbers(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); output = root/'results'; config = root/'settings.json'

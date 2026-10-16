@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.9.1"
+VERSION = "2.9.2"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -93,6 +93,7 @@ class LabelSettings:
     tower_y: float = 8.0
     tower_width: float = 45.0
     tower_depth: float = 40.0
+    plates_only: bool = False
 
     @property
     def without_base(self):
@@ -116,7 +117,12 @@ class LabelSettings:
 
     @property
     def formats(self):
-        return tuple(self.output_formats) if self.output_formats is not None else (('DXF','STEP','3MF','STL') if self.export_3d else ('DXF',))
+        formats=tuple(self.output_formats) if self.output_formats is not None else (('DXF','STEP','3MF','STL') if self.export_3d else ('DXF',))
+        return tuple(k for k in formats if k != 'DXF') if self.only_plates else formats
+
+    @property
+    def only_plates(self):
+        return self.plate_layout and self.plates_only
 
     @property
     def has_3d(self):
@@ -132,6 +138,8 @@ class LabelSettings:
             raise UserError('Глубина зоны башни: 10–300 мм; башня с каймой 3 мм должна помещаться на стол.')
 
     def validate(self):
+        if self.only_plates and not self.formats:
+            raise UserError('Для режима «Только сборки столов» выберите STEP, 3MF или STL.')
         if '3MF' in self.formats:
             self.validate_tower(self.plate_layout)
         if any(not math.isfinite(v) or not -.05 <= v <= .3 for v in (self.tag_stroke,self.xy_stroke)):
@@ -290,6 +298,25 @@ def tag_files(folder):
         if not file.is_file() or any(p.startswith('.AGV_pending_') for p in relative.parts): continue
         match=re.fullmatch(r'TAG_(\d{8})(?:_(?:BLACK|WHITE|FILL|MOUNT))?\.(?:dxf|step|stp|3mf|stl)',file.name,re.IGNORECASE)
         if match: yield int(match[1]),relative.as_posix()
+
+    # Plate-only batches still reserve every TAG if the registry write failed.
+    for manifest in folder.rglob('manifest.json'):
+        relative=manifest.relative_to(folder)
+        if relative.parts[0] == CONTAINER_DIR or any(p.startswith('.AGV_pending_') for p in relative.parts): continue
+        try:
+            data=json.loads(manifest.read_text(encoding='utf-8'))
+            if data.get('application') != 'AGV DXF Generator' or not data.get('settings',{}).get('plates_only'): continue
+            for plate in data.get('plates',[]):
+                for name in plate.get('files',[]):
+                    candidate=(manifest.parent/name).resolve()
+                    if not candidate.is_relative_to(manifest.parent.resolve()) or not candidate.is_file(): continue
+                    if not re.fullmatch(r'PLATE_\d+(?:_(?:BLACK|WHITE|MOUNT))?\.(?:step|3mf|stl)',candidate.name,re.IGNORECASE): continue
+                    for placement in plate.get('placements',[]):
+                        tag=placement.get('tag')
+                        if type(tag) is int and 0 <= tag <= MAX_TAG:
+                            yield tag,candidate.relative_to(folder.resolve()).as_posix()
+        except (OSError,ValueError,TypeError,AttributeError):
+            continue
 
 
 def release_issued_tags(folder, tags):
@@ -656,7 +683,8 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
         committed = False
         try:
             if 'DXF' in settings.formats: (staging / "DXF").mkdir()
-            for index, tag in enumerate(plan.tags):
+            individual_tags=() if settings.only_plates else plan.tags
+            for index, tag in enumerate(individual_tags):
                 if progress:
                     progress(index, len(plan.tags), tag)
                 if 'DXF' in settings.formats:
@@ -671,9 +699,9 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
             if settings.plate_layout:
                 from agv_plates import export_plate
                 for number, placements in enumerate(layouts, 1):
-                    callback = (lambda: progress(len(plan.tags)+number-1, len(plan.tags)+len(layouts), placements[0].tag)) if progress else None
+                    callback = (lambda: progress(len(individual_tags)+number-1, len(individual_tags)+len(layouts), placements[0].tag)) if progress else None
                     plates.append(export_plate(staging, number, placements, settings, callback))
-                if progress: progress(len(plan.tags)+len(layouts), len(plan.tags)+len(layouts), plan.tags[-1])
+                if progress: progress(len(individual_tags)+len(layouts), len(individual_tags)+len(layouts), plan.tags[-1])
             manifest = {
                 "application": "AGV DXF Generator", "version": VERSION,
                 "created_at": datetime.now().astimezone().isoformat(),
@@ -703,7 +731,10 @@ def export_batch(folder: str | Path, plan: Plan, settings: LabelSettings,
             (staging / "Список_меток.txt").write_text("\n".join(f"{n:08d}" for n in plan.tags)+"\n", encoding="utf-8-sig")
             if settings.has_3d:
                 from agv_3d import PRINT_INSTRUCTIONS
-                (staging / "Печать.txt").write_text(PRINT_INSTRUCTIONS, encoding="utf-8-sig")
+                instructions_text=PRINT_INSTRUCTIONS
+                if settings.only_plates:
+                    instructions_text=instructions_text.replace("На каждый TAG: DXF, STEP, 3MF и отдельные STL для каждой части.","Сохранены только сборки PLATE в выбранных форматах. Состав столов — в manifest.json; все номера TAG учтены.")
+                (staging / "Печать.txt").write_text(instructions_text, encoding="utf-8-sig")
                 if settings.container_mode:
                     with (staging/'Печать.txt').open('a',encoding='utf-8') as instructions:
                         if settings.without_base: instructions.write('\nБез чёрной подложки: BLACK_PATTERN и WHITE_PATTERN имеют одинаковую толщину '+str(settings.white_thickness)+' мм и непосредственно примыкают к MOUNT.\n')
