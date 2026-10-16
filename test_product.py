@@ -29,7 +29,7 @@ class ProductTests(unittest.TestCase):
             self.assertEqual(w.settings().tower_x,50)
             w.h2d_preset_button.click()
             self.assertEqual(w.settings().tower_x,42)
-            self.assertEqual(w.settings().tower_y,8)
+            self.assertEqual(w.settings().tower_y,15)
             self.assertTrue(w.settings().face_down)
             w.plate_layout.setChecked(True); w.tower_y.setValue(60); w.refresh()
             self.assertIsNone(w.plan)

@@ -13,7 +13,7 @@ from agv_core import UserError, polygons
 # Coordinates in the editor are local to this useful rectangle. Exports add X=25.
 H2D_PRESET = dict(bed_width=300.0, bed_depth=320.0, bed_margin=2.0,
                  bed_gap=2.0, bed_origin_x=25.0, bed_front_reserve=50.0,
-                 tower_position=True, tower_x=42.0, tower_y=8.0, tower_width=45.0, tower_depth=40.0,
+                 tower_position=True, tower_x=42.0, tower_y=15.0, tower_width=60.0, tower_depth=33.0,
                  tags_per_plate=0)
 
 

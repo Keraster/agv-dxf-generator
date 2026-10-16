@@ -27,7 +27,7 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon, LineString, GeometryCollection, box
 from shapely.ops import unary_union
 
-VERSION = "2.9.2"
+VERSION = "2.9.3"
 # DXF requires layer 0; use it for the base so the file has exactly two layers.
 BLACK_LAYER = "0"
 WHITE_LAYER = "WHITE_PATTERN"
@@ -90,9 +90,9 @@ class LabelSettings:
     bed_front_reserve: float = 0.0
     tower_position: bool = False
     tower_x: float = 42.0
-    tower_y: float = 8.0
-    tower_width: float = 45.0
-    tower_depth: float = 40.0
+    tower_y: float = 15.0
+    tower_width: float = 60.0
+    tower_depth: float = 33.0
     plates_only: bool = False
 
     @property
@@ -132,10 +132,10 @@ class LabelSettings:
         if not self.tower_position:
             return
         tx, ty, tw = self.tower_x, self.tower_y, self.tower_width
-        if not all(math.isfinite(v) for v in (tx,ty,tw)) or not (28 <= tx and 10 <= tw <= 100 and tx+tw <= 322 and 5 <= ty < 315):
-            raise UserError('Башня очистки с каймой 3 мм: X ≥ 28, X + ширина ≤ 322, Y от 5 до 315 мм; ширина 10–100 мм.')
-        if not math.isfinite(self.tower_depth) or not 10 <= self.tower_depth <= 300 or ty+self.tower_depth+3 > 320:
-            raise UserError('Глубина зоны башни: 10–300 мм; башня с каймой 3 мм должна помещаться на стол.')
+        if not all(math.isfinite(v) for v in (tx,ty,tw)) or not (40 <= tx and 10 <= tw <= 100 and tx+tw <= 310 and 15 <= ty < 305):
+            raise UserError('Bambu Studio сдвигает башню ближе 15 мм к границам общей зоны сопел. Нужно X ≥ 40, X + ширина ≤ 310, Y ≥ 15 мм. Примените пресет H2D Pro или исправьте размещение.')
+        if not math.isfinite(self.tower_depth) or not 10 <= self.tower_depth <= 300 or ty+self.tower_depth > 305:
+            raise UserError('Глубина зоны башни: 10–300 мм; Y + глубина ≤ 305 мм, чтобы Bambu Studio не сдвигал башню.')
 
     def validate(self):
         if self.only_plates and not self.formats:

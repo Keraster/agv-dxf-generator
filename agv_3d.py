@@ -276,6 +276,9 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
         settings.validate_tower(title is not None)
         profile['wipe_tower_x'] = [f'{tx:g}']
         profile['wipe_tower_y'] = [f'{ty:g}']
+        # Rib-wall mode ignores prime_tower_width and generates a square tower.
+        # Use a rectangular tower so the editor width matches the slicer.
+        profile['prime_tower_rib_wall'] = '0'
         profile['prime_tower_width'] = f'{tw:g}'
         profile['wipe_tower_rotation_angle'] = '0'
         profile['prime_tower_brim_width'] = '3'

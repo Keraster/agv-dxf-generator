@@ -383,7 +383,7 @@ class MainWindow(QMainWindow):
         self.h2d_preset_button=QPushButton("Пресет H2D Pro: два сопла, 3×3")
         self.h2d_preset_button.clicked.connect(self.apply_h2d_preset)
         printer_form.addRow(self.h2d_preset_button)
-        printer_form.addRow(wrapped("Общая область H2D Pro: 300×320 мм, X=25…325. Координаты меток в редакторе — от начала рабочей области; координаты башни — от начала стола принтера. 3×3 для меток 87 мм; вместимость пересчитывается при изменении размеров. Глубину башни определяет слайсер: проверьте её после нарезки."))
+        printer_form.addRow(wrapped("Общая область H2D Pro: 300×320 мм, X=25…325. Координаты меток в редакторе — от начала рабочей области; координаты башни — от начала стола принтера. 3×3 для меток 87 мм; вместимость пересчитывается при изменении размеров. Положение башни учитывает отступ Bambu Studio 15 мм: X ≥ 40, Y ≥ 15. Пресет: X=42, Y=15, зона 60×33 мм. Старый стандартный пресет башни обновляется автоматически; ручные раскладки сохраняются. Глубину башни определяет слайсер: проверьте её после изменения материалов и нарезки."))
         printer_layout.addWidget(printer_group); self.control_widgets.append(printer_group)
         self.plate_summary=wrapped("Режим выключен: сохраняются отдельные метки.")
         printer_layout.addWidget(self.plate_summary)
@@ -479,7 +479,12 @@ class MainWindow(QMainWindow):
 
     def restore_state(self):
         data = self.saved_state
-        geometry = data.get('geometry', {})
+        geometry = dict(data.get('geometry', {}))
+        # Upgrade only the known stock tower, never a manually edited plate.
+        legacy_tower = dict(tower_x=42, tower_y=8, tower_width=45, tower_depth=40)
+        if (not self.custom_layout and geometry.get('tower_position') is True
+                and all(geometry.get(k, 40 if k == 'tower_depth' else None) == v for k,v in legacy_tower.items())):
+            geometry.update(tower_y=15, tower_width=60, tower_depth=33)
         numbers = {'size': self.size, 'code_size': self.code_size, 'pitch': self.pitch,
                    'corner_radius': self.radius, 'base_thickness': self.base_thickness,
                    'white_thickness': self.white_thickness, 'tag_stroke':self.tag_stroke, 'xy_stroke':self.xy_stroke, 'axis_width':self.axis_width,

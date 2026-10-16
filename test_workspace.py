@@ -26,9 +26,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(capacity(self.settings(container_mode=True)),(2,2))
         bad=[list(p) for p in plates]; bad[0][0]=replace(bad[0][0],y=10)
         with self.assertRaises(UserError): validate_layout(bad,range(10),s)
-        # Bambu can change the tower position after import/material sync.
-        # Y=15 reaches the row beginning at Y=53 once its brim is included.
-        with self.assertRaises(UserError): layout(range(9),replace(s,tower_y=15))
+        # Reject positions that Bambu GUI clamps even though CLI can slice them.
+        with self.assertRaises(UserError): layout(range(9),replace(s,tower_y=8))
+
+    def test_bambu_import_clamp_is_identity_for_valid_towers(self):
+        # Bambu Studio v02.08.02.61 PartPlate.cpp:
+        # set_default_wipe_tower_pos_for_plate(..., keep_existing=True).
+        # Shared nozzle rectangle X=25..325, Y=0..320, margin=15.
+        s=self.settings()
+        for x,y in ((42,15),(80,15),(40,15),(250,272)):
+            candidate=replace(s,tower_x=x,tower_y=y)
+            candidate.validate_tower(True)
+            self.assertEqual(max(40,min(x,310-candidate.tower_width)),x)
+            self.assertEqual(max(15,min(y,305-candidate.tower_depth)),y)
+        for x,y in ((39,15),(42,8),(251,15),(42,273)):
+            with self.subTest(x=x,y=y), self.assertRaises(UserError):
+                replace(s,tower_x=x,tower_y=y).validate_tower(True)
 
     @unittest.skipUnless(BAMBU.is_file(),'Bambu CLI not installed')
     def test_nine_tag_plate_and_tower_slice_without_conflicts(self):
@@ -45,7 +58,9 @@ class WorkspaceTests(unittest.TestCase):
                 p=json.loads(z.read('Metadata/project_settings.config'))
                 self.assertEqual(p['filament_map_mode'],'Manual')
                 self.assertEqual(p['wipe_tower_x'],['80'])
-                self.assertEqual(p['wipe_tower_y'],['8'])
+                self.assertEqual(p['wipe_tower_y'],['15'])
+                self.assertEqual(p['prime_tower_rib_wall'],'0')
+                self.assertEqual(p['prime_tower_width'],'60')
             # Native slicing includes collision checks for the computed tower geometry.
             stats=json.loads((folder/'result.json').read_text())
             self.assertEqual(stats['return_code'],0)
