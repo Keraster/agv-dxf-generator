@@ -14,7 +14,7 @@ from shapely.ops import unary_union
 from agv_core import LabelSettings, payloads
 import zxingcpp
 from test_toolpath_helpers import first_layer_image
-from agv_3d import export_print_files
+from agv_3d import export_print_files, FAST_BACKING_OPTIONS
 from agv_plates import export_plate, layout
 
 BAMBU = Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'Bambu Studio/bambu-studio.exe'
@@ -77,13 +77,24 @@ class ProfileTests(unittest.TestCase):
                     export_print_files(Path(td),101,LabelSettings(face_down=True,fill_voids=True,white_thickness=thickness,output_formats=('3MF',)))
                     with zipfile.ZipFile(Path(td)/'TAG_00000101.3mf') as z:
                         profile=json.loads(z.read('Metadata/project_settings.config'))
-                        interval=ET.fromstring(z.read('Metadata/layer_config_ranges.xml')).find('object/range')
+                        intervals=ET.fromstring(z.read('Metadata/layer_config_ranges.xml')).findall('object/range')
+                        interval=intervals[0]
                     self.assertAlmostEqual(float(profile['initial_layer_print_height']),first)
                     self.assertAlmostEqual(float(interval.find('option').text),layer)
-                    self.assertAlmostEqual(float(interval.get('max_z')),thickness)
+                    colour=[r for r in intervals if float(r.get('min_z'))<thickness-1e-8]
+                    self.assertAlmostEqual(float(colour[-1].get('max_z')),thickness)
                     self.assertGreaterEqual(first,.08)
                     self.assertGreaterEqual(layer,.08)
                     self.assertAlmostEqual(first+round((thickness-first)/layer)*layer,thickness)
+                    boundary=first+layer if thickness>first+1e-8 else first+.225
+                    for r in intervals:
+                        fast=r.find('option[@opt_key="outer_wall_line_width"]') is not None
+                        self.assertEqual(fast,float(r.get('min_z'))>=boundary-1e-6)
+                        if fast:
+                            values={o.get('opt_key'):o.text for o in r}
+                            for key,value in FAST_BACKING_OPTIONS.items():self.assertEqual(values[key],value)
+                            self.assertNotIn('wall_loops',values)
+                            self.assertNotIn('sparse_infill_density',values)
 
     @unittest.skipUnless(BAMBU.is_file(),'Bambu Studio CLI is not installed')
     def test_real_slicing_preserves_thin_axes_and_materials(self):

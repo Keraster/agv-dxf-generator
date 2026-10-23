@@ -24,6 +24,8 @@ Typography settings: tag_stroke/xy_stroke change full stroke width in mm, axis_w
 
 2.10.1 speeds: face-down first layer 30/50 and colour walls 80/160; face-up first layer 20/30 and colour walls 40/80. MOUNT keeps standard H2D Pro speeds 200/300/350/250 with the unchanged 12 mm3/s PLA cap. Verify all 16 codes from first-layer toolpaths. Do not change acceleration, temperature, cooling or structural settings as part of speed tuning without checking their implications. The user confirmed physical quality of the balanced profile; the enlarged, spaced TAG caption needs a new physical print. Preserve eight digits, glyph counters, white channels and code quiet zones in test_typography.
 
+2.10.2 overrides face-down settings from the third physical model layer using non-overlapping height ranges. Preserve the first two layer planes, speeds and geometry. Backing uses outer/inner widths 0.50/0.60 mm, infill 0.60 mm, wall speeds 200/300 and solid/sparse infill 250/350. For the bulk range containing MOUNT, keep original wall widths and widen only infill; wider rib walls were slower in native slicing. Preserve three walls, shell thickness, fill density, 12 mm3/s flow cap, temperature, acceleration and cooling. Face-up remains unchanged. Verify test_fast_backing, test_print_profile and native multi-plate slicing; toolpath checks do not establish physical strength or print quality.
+
 Use deterministic H2D Pro Manual filament mapping 1/2/1 (black/white/mount) in project and plate metadata; ensure first-layer barcodes decode after nozzle assignment changes.
 
 Manual 1/2/1 applies only when the built geometry lies inside shared nozzle X=25..325; edge plates retain Auto For Flush so their positions need not move. Check native slicing for these plate exports.

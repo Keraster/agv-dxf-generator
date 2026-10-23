@@ -17,8 +17,27 @@ from agv_core import LabelSettings, UserError, layer_geometry, polygons
 
 CLEARANCE = 0.005
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne, сбалансированный профиль.
-Рисунком к столу: первый слой обычно 0,14 мм, 30/50 мм/с; следующие цветные слои до 0,28 мм, стенки 80/160 мм/с.
+# Applied through Bambu height ranges, after exactly two physical model layers.
+# Keep material flow limits, three walls, shell thickness and fill density intact.
+FAST_BACKING_OPTIONS = {
+    **{key: ','.join([str(value)]*5) for key,value in (
+        ('outer_wall_speed',200), ('inner_wall_speed',300),
+        ('internal_solid_infill_speed',250), ('sparse_infill_speed',350),
+        ('top_surface_speed',250), ('gap_infill_speed',150),
+        ('small_perimeter_speed','100%'))},
+    'outer_wall_line_width': '0.50', 'inner_wall_line_width': '0.60',
+    'internal_solid_infill_line_width': '0.60', 'top_surface_line_width': '0.60',
+    'sparse_infill_line_width': '0.60', 'skin_infill_line_width': '0.60',
+    'skeleton_infill_line_width': '0.60',
+}
+# Wider walls add material and slow tall ribs. Keep their original shell width;
+# only widen infill in the bulk range containing the mounting plate and ribs.
+FAST_MOUNT_OPTIONS = {k:v for k,v in FAST_BACKING_OPTIONS.items()
+                      if k not in ('outer_wall_line_width','inner_wall_line_width')}
+PRINT_INSTRUCTIONS = """3MF открывайте как проект: H2D Pro / 0,4 мм, Arachne, ускорение после двух слоёв.
+Рисунком к столу: первые два слоя сохраняют сбалансированное качество. Первый обычно 0,14 мм, 30/50 мм/с; второй до 0,28 мм, стенки 80/160 мм/с.
+С третьего слоя: быстрые стенки 200/300 мм/с и заполнение 250/350 мм/с, дорожки основы 0,5–0,6 мм. Фактическую скорость ограничивает подача пластика.
+У крепления MOUNT сохраняется исходная ширина трёх стенок; расширяется только заполнение. Плотность заполнения, температуры и предел подачи 12 мм³/с сохранены.
 Рисунком вверх: первый слой 0,1 мм, 20/30 мм/с; цветные слои до 0,1 мм, стенки 40/80 мм/с.
 Высоты подбираются под заданную толщину рисунка. Основа и крепление: слои до 0,28 мм.
 Стол Textured PEI, Generic PLA. Выберите фактические катушки.
@@ -190,6 +209,30 @@ def write_stl(path: Path, mesh: Mesh, name: str):
         file.write(data.tobytes())
 
 
+def apply_fast_backing(range_object, first_height, mount_bulk_from=None):
+    """Split existing height ranges at layer two without moving any layer plane."""
+    from copy import deepcopy
+    intervals=sorted(range_object,key=lambda r:float(r.get('min_z')))
+    second=next((r for r in intervals if float(r.get('min_z'))<=first_height+1e-8
+                 and float(r.get('max_z'))>first_height+1e-8),None)
+    if second is None:
+        return
+    height=float(second.find('option[@opt_key="layer_height"]').text)
+    boundary=min(float(second.get('max_z')),first_height+height)
+    for interval in intervals:
+        low,high=float(interval.get('min_z')),float(interval.get('max_z'))
+        if low<boundary-1e-8 and high>boundary+1e-8:
+            protected=deepcopy(interval)
+            protected.set('max_z',f'{boundary:.9f}')
+            range_object.insert(list(range_object).index(interval),protected)
+            interval.set('min_z',f'{boundary:.9f}')
+            low=boundary
+        if low>=boundary-1e-8:
+            options=FAST_MOUNT_OPTIONS if mount_bulk_from is not None and low>=mount_bulk_from-1e-8 else FAST_BACKING_OPTIONS
+            for key,value in options.items():
+                ET.SubElement(interval,'option',opt_key=key).text=value
+
+
 def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=None, settings=None):
     model = ET.Element("model", {"xmlns": CORE, "unit": "millimeter", "xml:lang": "en-US"})
     ET.SubElement(model, "metadata", name="Title").text = title or f"TAG {tag:08d}"
@@ -318,6 +361,10 @@ def write_3mf(path: Path, tag: int, meshes: tuple[Mesh, ...], title=None, specs=
                 bulk_range = ET.SubElement(range_object, 'range', min_z=f'{high:.9f}', max_z=f'{top:.9f}')
                 height=(top-high)/max(1,math.ceil((top-high)/.28-1e-8))
                 ET.SubElement(bulk_range, 'option', opt_key='layer_height').text=f'{height:.6f}'
+    if face_on_bed:
+        mount_bulk_from=high if any(n=='MOUNT' for n,_,_ in specs) else None
+        apply_fast_backing(range_object,float(profile['initial_layer_print_height']),mount_bulk_from)
+        profile['print_settings_id'] = 'AGV Labels - H2D Pro 0.4 - Fast after 2 layers'
     profile = json.dumps(profile, ensure_ascii=False, indent=2).encode('utf-8')
     content_types = b'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'
     relationships = b'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'

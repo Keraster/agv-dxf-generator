@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.10.1"
+  #define AppVersion "2.10.2"
 #endif
 #ifndef ReleaseDir
   #define ReleaseDir "dist\product"
