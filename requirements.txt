@@ -8,6 +8,8 @@ cadquery-ocp-novtk==8.0.1.0.0
 Pillow>=10.0
 # Only needed for independent STL/3MF read-back tests (not bundled in the app):
 trimesh==5.1.0
+# Needed by trimesh when reading 3MF scene graphs in tests:
+networkx==3.6.1
 lxml>=5.0
 # Only needed to build the Windows executable:
 pyinstaller==6.21.0

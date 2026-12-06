@@ -30,14 +30,10 @@ Build component versions:
 - zxing-cpp 3.1.1
 - numpy 2.4.6
 - shapely 2.1.2
-- fonttools 4.66.1
+- fonttools 4.69.1
 - pyparsing 3.3.3
-- typing_extensions 4.15.0
-- Jinja2 3.1.6
-- MarkupSafe 3.0.3
-- lxml 6.1.1
-- psutil 7.2.2
-- charset_normalizer 3.5.1
+- typing_extensions 4.16.0
+- lxml 6.2.1
 
 STEP export: OCP 8.0.1.0.0 (Apache-2.0), Open CASCADE 8.0.1 (LGPL-2.1 with OCCT exception).
 Sources: https://github.com/CadQuery/OCP and https://github.com/Open-Cascade-SAS/OCCT/tree/V8_0_1 .

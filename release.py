@@ -22,6 +22,14 @@ def package(executable, destination):
     for name in ('README.md', 'THIRD_PARTY_NOTICES.md', 'Просмотр-меток.html'):
         shutil.copy2(source/name, folder/name)
     shutil.copytree(source/'licenses', folder/'licenses')
+    source_folder = folder/'source'
+    source_folder.mkdir()
+    for path in source.glob('*.py'):
+        shutil.copy2(path, source_folder/path.name)
+    for name in ('AGV_DXF_Generator.spec', 'build.ps1', 'installer.iss',
+                 'requirements.txt', 'windows-version.txt'):
+        shutil.copy2(source/name, source_folder/name)
+    shutil.copytree(source/'assets', source_folder/'assets')
     (folder/'Руководство.html').write_text(
         '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         '<title>AGV Метки — руководство</title><style>body{font:17px/1.65 Segoe UI,sans-serif;max-width:850px;'
