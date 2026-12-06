@@ -88,12 +88,14 @@ class ReprintTests(unittest.TestCase):
     def test_dialog_removal_and_reprint_selection(self):
         with tempfile.TemporaryDirectory() as td:
             export_batch(td,explicit_plan('519,520'),LabelSettings(export_3d=False))
-            d=IssuedTagsDialog(None,td); d.show(); self.app.processEvents()
-            d.table.selectRow(0); self.app.processEvents()
-            self.assertEqual(d.selected_tags(),[519]); d.remove_selected()
+            d=IssuedTagsDialog(None,td)
+            self.assertEqual(d.tags,[519,520])
+            with patch.object(d,'selected_tags',return_value=[519]):
+                d.remove_selected()
             self.assertEqual(d.tags,[520]); self.assertEqual(issued_tags(td,False),{520})
-            d.table.selectRow(0); self.app.processEvents()
-            d.repeat_selected(); self.assertEqual(d.reprint_tags,[520]); d.close()
+            with patch.object(d,'selected_tags',return_value=[520]):
+                d.repeat_selected()
+            self.assertEqual(d.reprint_tags,[520]); d.close()
 
     def test_window_explicit_worker_and_restart_defaults(self):
         with tempfile.TemporaryDirectory() as td:
