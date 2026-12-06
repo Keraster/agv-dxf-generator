@@ -47,7 +47,7 @@ Windows x64, Python 3.11. `./build.ps1` создаёт виртуальное о
 
 Запуск без сборки: `python main.py`. Независимый веб-просмотр: `Просмотр-меток.html`.
 
-Проверки: `python -m unittest test_core test_3d test_step test_fill test_product test_plates test_orientation test_plate_editor test_reprint`. Интеграционная проверка на рабочей карте: `python test_ui.py <путь-к-карте> <новая-папка-результатов>`.
+Проверки: `python -m unittest discover -p "test_*.py"`. Интеграционная проверка на рабочей карте: `python smoke_ui.py <путь-к-карте> <новая-папка-результатов>`.
 
 Репозиторий не содержит карт, реестров, экспортов пользователей и учётных данных. Код программы и тесты — в корне. Скрипт `release.py` собирает поставку из EXE, справки, лицензий и сгенерированных примеров; `installer.iss` описывает установщик. Лицензии зависимостей находятся в `licenses` и `THIRD_PARTY_NOTICES.md`.
 

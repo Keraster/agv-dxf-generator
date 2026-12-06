@@ -41,7 +41,7 @@ def check_plate(folder, number, placements, settings):
         triangles=mesh.triangles[np.all(np.isclose(mesh.triangles[:,:,2],cap),axis=1)]
         for tri in triangles:
             draw.polygon([(20+x*scale,20+(y if settings.face_down else settings.bed_depth-y)*scale) for x,y,_ in tri], fill='white' if i==1 else 'black')
-    decoded=zxingcpp.read_barcodes(image)
+    decoded=zxingcpp.read_barcodes(image,formats=zxingcpp.BarcodeFormat.DataMatrix)
     assert {c.text for c in decoded}=={value for p in placements for value in payloads(p.tag)}
     step=check_step(folder/'STEP'/(stem+'.step'),0,settings,expected_shapes=shapes,title=stem)
     return {'tags':[p.tag for p in placements],'decoded_codes':len(decoded),'step':step}

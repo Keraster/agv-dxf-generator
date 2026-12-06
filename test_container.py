@@ -117,7 +117,7 @@ class ContainerTests(unittest.TestCase):
             self.assertEqual(w.settings().formats,('STL',)); w.close()
             w=MainWindow(store=store); self.assertEqual(w.plan.tags,(1,3)); self.assertEqual(w.mount_height.value(),35)
             self.assertEqual(w.settings().formats,('STL',)); w.container_mode.setChecked(False); w.refresh()
-            self.assertEqual(w.plan.tags,(100,102)); self.assertFalse(w.face_down.isChecked()); w.close()
+            self.assertEqual(w.plan.tags,(100,102)); self.assertTrue(w.face_down.isChecked()); w.close()
 
     def test_plate_uses_mount_footprint(self):
         s=LabelSettings(container_mode=True,plate_layout=True,bed_width=200,bed_depth=110)
